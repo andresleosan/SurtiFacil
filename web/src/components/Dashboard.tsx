@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getSalesSince, getSalesTotals } from '../services/saleService';
+import { getSupplierPayablesSummary } from '../services/supplierPayablesService';
+import { useHasRole } from '../auth/CurrentUserContext';
+import { SupplierPayablesSummary } from '../types/supplierPayables';
+import { formatCentsCOP } from '../utils/currency';
 import StockAlerts from './StockAlerts';
 import SubscriptionBanner from './SubscriptionBanner';
 import SarinBusinessCopilot from './SarinBusinessCopilot';
@@ -31,6 +35,7 @@ function saleDate(value: any): Date {
 }
 
 const Dashboard = () => {
+  const canManagePayables = useHasRole(['admin', 'manager']);
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY_METRICS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +43,7 @@ const Dashboard = () => {
   const [closingModalOpen, setClosingModalOpen] = useState(false);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [pettyCashModalOpen, setPettyCashModalOpen] = useState(false);
+  const [payableSummary, setPayableSummary] = useState<SupplierPayablesSummary | null>(null);
 
   const loadDashboardData = useCallback(async () => {
     try {
@@ -75,13 +81,19 @@ const Dashboard = () => {
         totalCount: totals.count,
         topProducts,
       });
+
+      if (canManagePayables) {
+        void getSupplierPayablesSummary()
+          .then(setPayableSummary)
+          .catch(() => setPayableSummary(null));
+      }
     } catch {
       console.error('Error loading dashboard.');
       setError('No se pudieron cargar los datos del panel.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManagePayables]);
 
   useEffect(() => {
     void loadDashboardData();
@@ -209,6 +221,36 @@ const Dashboard = () => {
           📊 Ver reportes completos →
         </a>
       </div>
+
+      {canManagePayables &&
+        payableSummary &&
+        (payableSummary.overdue_count > 0 || payableSummary.due_soon_count > 0) && (
+          <div className="card border-amber-300 bg-amber-50/70 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-bold text-amber-950">
+                  💳 Alertas de Cuentas por Pagar a Proveedores
+                </h3>
+                <p className="text-xs text-amber-900 tabular-nums">
+                  {payableSummary.overdue_count > 0
+                    ? `🔴 ${payableSummary.overdue_count} factura(s) vencida(s) (${formatCentsCOP(payableSummary.overdue_balance_cents)})`
+                    : ''}
+                  {payableSummary.overdue_count > 0 && payableSummary.due_soon_count > 0 ? ' · ' : ''}
+                  {payableSummary.due_soon_count > 0
+                    ? `🟠 ${payableSummary.due_soon_count} por vencer ≤ 7 días (${formatCentsCOP(payableSummary.due_soon_balance_cents)})`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('navigate', { detail: 'payables' }))}
+                className="btn-secondary min-h-[44px] shrink-0 border-amber-300 bg-white px-3 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              >
+                Gestionar Cuentas por Pagar →
+              </button>
+            </div>
+          </div>
+        )}
 
       <StockAlerts />
 

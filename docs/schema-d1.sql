@@ -294,6 +294,7 @@ CREATE TABLE IF NOT EXISTS cash_closings (
   opened_by_uid TEXT,
   opened_by_name TEXT,
   withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0,
+  supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -473,6 +474,49 @@ CREATE TABLE IF NOT EXISTS inventory_kardex (
 
 CREATE INDEX IF NOT EXISTS idx_inventory_kardex_product ON inventory_kardex(negocio_id, product_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_inventory_kardex_negocio_date ON inventory_kardex(negocio_id, created_at DESC);
+
+-- 10.9 Cuentas por Pagar a Proveedores (Facturas a Crédito de Distribuidoras)
+CREATE TABLE IF NOT EXISTS supplier_payables (
+  id TEXT PRIMARY KEY,
+  negocio_id TEXT NOT NULL DEFAULT 'surtifacil' REFERENCES negocios(id) ON DELETE CASCADE,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  supplier_name TEXT NOT NULL,
+  purchase_order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+  invoice_number TEXT NOT NULL,
+  issue_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  total_cents INTEGER NOT NULL,
+  paid_cents INTEGER NOT NULL DEFAULT 0,
+  balance_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'partial', 'paid', 'cancelled')),
+  notes TEXT,
+  created_by_uid TEXT NOT NULL DEFAULT 'system',
+  created_by_name TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_supplier_payables_negocio_due ON supplier_payables(negocio_id, status, due_date ASC);
+CREATE INDEX IF NOT EXISTS idx_supplier_payables_supplier ON supplier_payables(negocio_id, supplier_id);
+
+-- 10.10 Abonos a Facturas de Proveedores
+CREATE TABLE IF NOT EXISTS supplier_payable_payments (
+  id TEXT PRIMARY KEY,
+  negocio_id TEXT NOT NULL DEFAULT 'surtifacil' REFERENCES negocios(id) ON DELETE CASCADE,
+  payable_id TEXT NOT NULL REFERENCES supplier_payables(id) ON DELETE CASCADE,
+  supplier_id TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  payment_method TEXT NOT NULL DEFAULT 'cash' CHECK(payment_method IN ('cash', 'transfer', 'owner_funds')),
+  reference TEXT,
+  notes TEXT,
+  paid_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_by_uid TEXT NOT NULL DEFAULT 'system',
+  created_by_name TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_payable ON supplier_payable_payments(negocio_id, payable_id, paid_at DESC);
+CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_date ON supplier_payable_payments(negocio_id, payment_method, created_at DESC);
 
 -- ==============================================================================
 -- 11. Semillas Iniciales (Negocio Insignia y SuperAdmin de la Plataforma)

@@ -6,6 +6,7 @@ import {
   getMockActiveShift,
   getMockShiftCashWithdrawals,
 } from './cashShiftService';
+import { getMockShiftSupplierCashPayments } from './supplierPayablesService';
 import {
   calculateClosingStatus,
   calculateExpectedDrawerCashCents,
@@ -103,6 +104,7 @@ export async function getCashShiftSummary(initialBaseCents = 10000000): Promise<
 
     const shiftExpenses = getMockShiftCashExpenses(openedAt);
     const shiftWithdrawals = getMockShiftCashWithdrawals(openedAt, activeShift?.id || null);
+    const shiftSupplierPayments = getMockShiftSupplierCashPayments(openedAt);
 
     const otherSales = Object.entries(otherMethods).map(([payment_method, data]) => ({
       payment_method,
@@ -121,12 +123,15 @@ export async function getCashShiftSummary(initialBaseCents = 10000000): Promise<
       expenses_cash_count: shiftExpenses.count,
       withdrawals_cash_cents: shiftWithdrawals.total_cents,
       withdrawals_cash_count: shiftWithdrawals.count,
+      supplier_payments_cash_cents: shiftSupplierPayments.total_cents,
+      supplier_payments_cash_count: shiftSupplierPayments.count,
       expected_cash_cents: calculateExpectedDrawerCashCents({
         initial_cash_cents: resolvedBaseCents,
         sales_cash_cents: salesCashCents,
         credit_payments_cash_cents: creditPaymentsCashCents,
         expenses_cash_cents: shiftExpenses.total_cents,
         withdrawals_cash_cents: shiftWithdrawals.total_cents,
+        supplier_payments_cash_cents: shiftSupplierPayments.total_cents,
       }),
       other_sales: otherSales,
       active_shift: activeShift,
@@ -201,6 +206,7 @@ export async function recordCashClosing(input: CashClosingInput): Promise<CashCl
     total_sales_count: summary.sales_cash_count,
     expenses_cash_cents: summary.expenses_cash_cents || 0,
     withdrawals_cash_cents: summary.withdrawals_cash_cents || 0,
+    supplier_payments_cash_cents: summary.supplier_payments_cash_cents || 0,
     shift_id: activeShift?.id || null,
     shift_number: activeShift?.shift_number ?? null,
     shift_label: activeShift?.shift_label || null,

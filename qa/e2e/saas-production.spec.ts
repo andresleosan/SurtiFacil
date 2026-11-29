@@ -965,4 +965,73 @@ test.describe('Suite E2E de Certificación de Producción — SurtiFácil SaaS',
     await expect(reopenedDialog.getByText(/Cerrado Cuadrado/i)).toBeVisible();
     await expect(reopenedDialog.getByText(/Sangrías realizadas \(1\)/i)).toBeVisible();
   });
+
+  test('15. Cuentas por Pagar a Proveedores: facturas a crédito, vencimientos, abono desde caja con impacto en arqueo y RBAC Cajero', async ({
+    page,
+  }) => {
+    await setupProductionE2EHarness(page);
+    await loginAsStaffAdmin(page);
+
+    // 1. Navegar a Cuentas por Pagar (#/payables)
+    await page.goto('/#/payables');
+    await expect(page.getByRole('heading', { name: 'Cuentas por Pagar', level: 2 })).toBeVisible();
+    await expect(page.getByText('FAC-BAV-4410')).toBeVisible();
+    await expect(page.getByText('FAC-COL-8821')).toBeVisible();
+    await expect(page.getByText('$ 980.000')).toBeVisible();
+
+    // 2. Registrar nueva factura a crédito de Postobón por $ 200.000 COP a +15 días
+    await page.getByRole('button', { name: /Nueva Factura a Crédito/i }).click();
+    const createDialog = page.getByRole('dialog', {
+      name: /Registrar Factura a Crédito de Proveedor/i,
+    });
+    await expect(createDialog).toBeVisible();
+
+    await createDialog.getByLabel(/Proveedor \/ Distribuidora/i).selectOption('supp-postobon');
+    await createDialog.getByLabel(/# Factura o Remisión/i).fill('FAC-POS-902');
+    await createDialog.getByLabel(/Valor Total de la Factura \(COP\)/i).fill('200000');
+    await createDialog.getByRole('button', { name: '+15 días' }).click();
+    await createDialog.getByRole('button', { name: /Guardar Factura/i }).click();
+
+    await expect(page.getByText('FAC-POS-902', { exact: true })).toBeVisible();
+    await expect(page.getByText('$ 1.180.000')).toBeVisible();
+
+    // 3. Registrar abono parcial de $ 80.000 en Efectivo de Caja sobre FAC-POS-902
+    await page.getByRole('button', { name: 'Abonar factura FAC-POS-902' }).click();
+    const payDialog = page.getByRole('dialog', { name: /Registrar Abono · FAC-POS-902/i });
+    await expect(payDialog).toBeVisible();
+
+    await payDialog.getByLabel(/Valor del Abono \(COP\)/i).fill('80000');
+    await payDialog.getByRole('button', { name: /Efectivo de Caja/i }).click();
+    await payDialog.getByLabel(/Comprobante \/ Referencia/i).fill('RC-E2E-80');
+    await expect(payDialog.getByText('$ 120.000')).toBeVisible();
+    await payDialog.getByRole('button', { name: /Confirmar Abono/i }).click();
+
+    await expect(page.getByRole('status')).toContainText('Nuevo saldo: $ 120.000');
+
+    // 4. Consultar detalle de factura y pestaña Cartera por Proveedor
+    await page.getByRole('button', { name: 'Ver detalle de factura FAC-POS-902' }).click();
+    const detailDialog = page.getByRole('dialog', { name: /Factura FAC-POS-902/i });
+    await expect(detailDialog.getByText('$ 80.000').first()).toBeVisible();
+    await expect(detailDialog.getByText(/Ref: RC-E2E-80/i)).toBeVisible();
+    await detailDialog.getByRole('button', { name: 'Cerrar' }).first().click();
+
+    await page.getByRole('button', { name: /Cartera por Proveedor/i }).click();
+    await expect(page.getByText(/Ver facturas \(Postobón Distribuidora Sur\)/i)).toBeVisible();
+
+    // 5. Verificar en Arqueo / Cierre COP que el abono en efectivo de caja descuenta -$ 80.000
+    await page.goto('/#/dashboard');
+    await page.getByRole('button', { name: /Arqueo \/ Cierre COP/i }).first().click();
+    const closingDialog = page.getByRole('dialog', { name: /Arqueo y Cierre de Caja/i });
+    await expect(closingDialog).toBeVisible();
+    await expect(closingDialog.getByText(/Abonos Proveedores \(1\)/i)).toBeVisible();
+    await expect(closingDialog.getByText('-$ 80.000')).toBeVisible();
+    await closingDialog.getByRole('button', { name: 'Cancelar' }).click();
+
+    // 6. Verificar bloqueo RBAC de Cajero al intentar entrar a #/payables
+    await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    await page.getByRole('button', { name: /Entrar como Cajero/i }).click();
+    await expect(page).toHaveURL(/#\/create-sale/);
+    await page.goto('/#/payables');
+    await expect(page.getByRole('heading', { name: 'Acceso restringido' })).toBeVisible();
+  });
 });

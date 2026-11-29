@@ -17,6 +17,7 @@ const PAGE_COMPONENTS: Record<Page, ComponentType> = {
   credits: lazy(() => import('./components/Credits')),
   suppliers: lazy(() => import('./components/Suppliers')),
   orders: lazy(() => import('./components/PurchaseOrders')),
+  payables: lazy(() => import('./components/SupplierPayables')),
   reports: lazy(() => import('./components/Reports')),
   margins: lazy(() => import('./components/MarginReports')),
   restock: lazy(() => import('./components/Restock')),

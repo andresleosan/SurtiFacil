@@ -24,6 +24,8 @@ class MockD1Database implements D1Database {
     cash_expenses: any[];
     cash_shifts: any[];
     cash_withdrawals: any[];
+    supplier_payables: any[];
+    supplier_payable_payments: any[];
     inventory_shrinkage: any[];
     inventory_kardex: any[];
     loyalty_accounts: any[];
@@ -143,6 +145,8 @@ class MockD1Database implements D1Database {
       cash_expenses: [],
       cash_shifts: [],
       cash_withdrawals: [],
+      supplier_payables: [],
+      supplier_payable_payments: [],
       inventory_shrinkage: [],
       inventory_kardex: [],
       loyalty_accounts: [
@@ -408,9 +412,82 @@ class MockD1Database implements D1Database {
           return { results: c ? [c as T] : [], success: true };
         }
 
+        if (q.includes('FROM suppliers WHERE id = ? AND negocio_id = ?')) {
+          const s = db.tables.suppliers.find(
+            (sup) => sup.id === boundValues[0] && sup.negocio_id === boundValues[1]
+          );
+          return { results: s ? [s as T] : [], success: true };
+        }
+
         if (q.includes('FROM suppliers WHERE negocio_id = ?')) {
           const s = db.tables.suppliers.filter((sup) => sup.negocio_id === boundValues[0]);
           return { results: s as T[], success: true };
+        }
+
+        if (q.includes('SELECT COUNT(*) as count FROM supplier_payables WHERE supplier_id = ? AND negocio_id = ?')) {
+          const cnt = db.tables.supplier_payables.filter(
+            (p) => p.supplier_id === boundValues[0] && p.negocio_id === boundValues[1]
+          ).length;
+          return { results: [{ count: cnt } as unknown as T], success: true };
+        }
+
+        if (q.includes('FROM supplier_payables WHERE id = ? AND negocio_id = ?')) {
+          const p = db.tables.supplier_payables.find(
+            (row) => row.id === boundValues[0] && row.negocio_id === boundValues[1]
+          );
+          return { results: p ? [p as T] : [], success: true };
+        }
+
+        if (q.includes('FROM supplier_payables WHERE negocio_id = ?')) {
+          let list = db.tables.supplier_payables.filter((row) => row.negocio_id === boundValues[0]);
+          let idx = 1;
+          if (q.includes('AND status = ?')) {
+            const st = boundValues[idx++];
+            list = list.filter((row) => row.status === st);
+          }
+          if (q.includes('AND supplier_id = ?')) {
+            const sid = boundValues[idx++];
+            list = list.filter((row) => row.supplier_id === sid);
+          }
+          list = [...list].sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+          return { results: list as T[], success: true };
+        }
+
+        if (q.includes('FROM supplier_payable_payments') && q.includes('total_supplier_cash_cents')) {
+          const [negId, openedAt] = boundValues;
+          const matches = db.tables.supplier_payable_payments.filter(
+            (p) => p.negocio_id === negId && p.payment_method === 'cash' && (!openedAt || p.created_at >= openedAt)
+          );
+          const total = matches.reduce((sum, p) => sum + (p.amount_cents || 0), 0);
+          return {
+            results: [{ count: matches.length, total_supplier_cash_cents: total } as unknown as T],
+            success: true,
+          };
+        }
+
+        if (q.includes('FROM supplier_payable_payments') && q.includes('GROUP BY payable_id')) {
+          const counts = new Map<string, number>();
+          for (const p of db.tables.supplier_payable_payments) {
+            if (p.negocio_id === boundValues[0]) {
+              counts.set(p.payable_id, (counts.get(p.payable_id) || 0) + 1);
+            }
+          }
+          const res = Array.from(counts.entries()).map(([payable_id, cnt]) => ({ payable_id, cnt }));
+          return { results: res as T[], success: true };
+        }
+
+        if (q.includes('FROM supplier_payable_payments WHERE id = ? AND payable_id = ? AND negocio_id = ?')) {
+          const found = db.tables.supplier_payable_payments.find(
+            (p) => p.id === boundValues[0] && p.payable_id === boundValues[1] && p.negocio_id === boundValues[2]
+          );
+          return { results: found ? [found as T] : [], success: true };
+        }
+
+        if (q.includes('FROM supplier_payable_payments WHERE payable_id = ? AND negocio_id = ?')) {
+          const list = db.tables.supplier_payable_payments
+            .filter((p) => p.payable_id === boundValues[0] && p.negocio_id === boundValues[1])
+            .sort((a, b) => new Date(b.paid_at).getTime() - new Date(a.paid_at).getTime());
+          return { results: list as T[], success: true };
         }
 
         if (q.includes('FROM purchase_orders WHERE id = ? AND negocio_id = ?')) {
@@ -484,6 +561,13 @@ class MockD1Database implements D1Database {
             (m) => m.conversation_id === boundValues[0] && (!boundValues[1] || m.negocio_id === boundValues[1])
           );
           return { results: list as T[], success: true };
+        }
+
+        if (q.includes('FROM cash_closings WHERE negocio_id = ? AND closed_at >= ?')) {
+          const found = db.tables.cash_closings.find(
+            (c) => c.negocio_id === boundValues[0] && c.closed_at >= boundValues[1]
+          );
+          return { results: found ? [found as T] : [], success: true };
         }
 
         if (q.includes('FROM cash_closings') && q.includes('ORDER BY closed_at DESC LIMIT 1')) {
@@ -1542,6 +1626,7 @@ class MockD1Database implements D1Database {
             initial_cash_cents, sales_cash_cents, credit_payments_cash_cents, expected_cash_cents,
             counted_cash_cents, difference_cents, status, breakdown_json, notes, total_sales_count,
             expenses_cash_cents, shift_id, shift_label, opened_by_uid, opened_by_name, withdrawals_cash_cents,
+            supplier_payments_cash_cents,
           ] = boundValues;
           db.tables.cash_closings.push({
             id,
@@ -1567,8 +1652,63 @@ class MockD1Database implements D1Database {
             opened_by_uid: opened_by_uid ?? null,
             opened_by_name: opened_by_name ?? null,
             withdrawals_cash_cents: withdrawals_cash_cents ?? 0,
+            supplier_payments_cash_cents: supplier_payments_cash_cents ?? 0,
             created_at: new Date().toISOString(),
           });
+        }
+
+        if (q.startsWith('INSERT INTO supplier_payables')) {
+          const [
+            id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+            issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+            created_by_uid, created_by_name, created_at, updated_at,
+          ] = boundValues;
+          db.tables.supplier_payables.push({
+            id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+            issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+            created_by_uid, created_by_name, created_at, updated_at,
+          });
+        }
+
+        if (q.startsWith('INSERT INTO supplier_payable_payments')) {
+          const [
+            id, negocio_id, payable_id, supplier_id, amount_cents, payment_method,
+            reference, notes, paid_at, created_by_uid, created_by_name, created_at,
+          ] = boundValues;
+          db.tables.supplier_payable_payments.push({
+            id, negocio_id, payable_id, supplier_id, amount_cents, payment_method,
+            reference, notes, paid_at, created_by_uid, created_by_name, created_at,
+          });
+        }
+
+        if (q.startsWith("UPDATE supplier_payables SET status = 'cancelled'")) {
+          const [updatedAt, payableId, negId] = boundValues;
+          const row = db.tables.supplier_payables.find(
+            (p) => p.id === payableId && p.negocio_id === negId
+          );
+          if (row) {
+            row.status = 'cancelled';
+            row.balance_cents = 0;
+            row.updated_at = updatedAt;
+          }
+        } else if (q.startsWith('UPDATE supplier_payables SET paid_cents = ?')) {
+          const [paid_cents, balance_cents, status, updated_at, payableId, negId] = boundValues;
+          const row = db.tables.supplier_payables.find(
+            (p) => p.id === payableId && p.negocio_id === negId
+          );
+          if (row) {
+            row.paid_cents = paid_cents;
+            row.balance_cents = balance_cents;
+            row.status = status;
+            row.updated_at = updated_at;
+          }
+        }
+
+        if (q.startsWith('DELETE FROM supplier_payable_payments WHERE id = ?')) {
+          const [paymentId, payableId, negId] = boundValues;
+          db.tables.supplier_payable_payments = db.tables.supplier_payable_payments.filter(
+            (p) => !(p.id === paymentId && p.payable_id === payableId && p.negocio_id === negId)
+          );
         }
 
         if (q.startsWith('INSERT INTO cash_shifts')) {
@@ -3910,6 +4050,172 @@ describe('Cloudflare Pages Functions API (/api/*)', () => {
       expect(shiftsList[0].status).toBe('closed');
       expect(shiftsList[0].withdrawals_count).toBe(1);
       expect(shiftsList[0].withdrawals_total_cents).toBe(5000000);
+    });
+
+    it('gestiona cuentas por pagar a proveedores con abonos atómicos, RBAC, arqueo sin contaminar P&G y aislamiento multi-tenant', async () => {
+      const cashierAuth = { Authorization: 'Bearer mock:cashier-1:cajero@surtifacil.com:cashier' };
+      const adminAuth = { Authorization: 'Bearer mock:admin-1:admin@surtifacil.com:admin' };
+      const otherStoreAuth = { Authorization: 'Bearer mock:other-admin:otro@tienda.com:admin:otra-tienda' };
+
+      // 1. Cajero no puede acceder a Cuentas por Pagar (403)
+      const cashierForbidden = await onRequest(
+        createMockContext('GET', 'http://localhost/api/supplier-payables', cashierAuth, null, db) as any
+      );
+      expect(cashierForbidden.status).toBe(403);
+
+      // 2. Admin crea factura a crédito de $ 200.000 COP para 'supp-1'
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const dueDateObj = new Date();
+      dueDateObj.setDate(dueDateObj.getDate() + 15);
+      const dueIso = dueDateObj.toISOString().slice(0, 10);
+
+      const createRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/supplier-payables',
+          adminAuth,
+          {
+            supplier_id: 'supp-1',
+            invoice_number: 'FAC-DIST-901',
+            total_cents: 20000000,
+            issue_date: todayIso,
+            due_date: dueIso,
+            notes: 'Pedido abarrotes a 15 días',
+          },
+          db
+        ) as any
+      );
+      expect(createRes.status).toBe(201);
+      const createdPayable = await createRes.json();
+      expect(createdPayable.status).toBe('pending');
+      expect(createdPayable.balance_cents).toBe(20000000);
+
+      // 3. Abono parcial por transferencia ($ 50.000) -> status 'partial', no afecta arqueo efectivo
+      const transferPayRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/supplier-payables/${createdPayable.id}/payments`,
+          adminAuth,
+          { amount_cents: 5000000, payment_method: 'transfer', reference: 'NEQ-123' },
+          db
+        ) as any
+      );
+      expect(transferPayRes.status).toBe(201);
+      const transferData = await transferPayRes.json();
+      expect(transferData.payable.status).toBe('partial');
+      expect(transferData.payable.balance_cents).toBe(15000000);
+
+      // 4. Rechaza sobre-abono ($ 160.000 > $ 150.000) con 400
+      const overPayRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/supplier-payables/${createdPayable.id}/payments`,
+          adminAuth,
+          { amount_cents: 16000000, payment_method: 'cash' },
+          db
+        ) as any
+      );
+      expect(overPayRes.status).toBe(400);
+
+      // 5. Abono restante en efectivo de caja ($ 150.000) -> status 'paid'
+      const cashPayRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/supplier-payables/${createdPayable.id}/payments`,
+          adminAuth,
+          { amount_cents: 15000000, payment_method: 'cash', reference: 'RC-09' },
+          db
+        ) as any
+      );
+      expect(cashPayRes.status).toBe(201);
+      const cashData = await cashPayRes.json();
+      expect(cashData.payable.status).toBe('paid');
+      expect(cashData.payable.balance_cents).toBe(0);
+      const cashPaymentId = cashData.payment.id;
+
+      // 6. Intento de abonar factura ya pagada -> 409
+      const paidPayRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/supplier-payables/${createdPayable.id}/payments`,
+          adminAuth,
+          { amount_cents: 100000, payment_method: 'cash' },
+          db
+        ) as any
+      );
+      expect(paidPayRes.status).toBe(409);
+
+      // 7. Arqueo descuenta $ 150.000 del efectivo de caja sin contaminar P&G (net-profit)
+      const summaryRes = await onRequest(
+        createMockContext(
+          'GET',
+          'http://localhost/api/cash-closings/summary?initial_base_cents=20000000',
+          adminAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(summaryRes.status).toBe(200);
+      const summaryData = await summaryRes.json();
+      expect(summaryData.supplier_payments_cash_cents).toBe(15000000);
+      expect(summaryData.expected_cash_cents).toBe(5000000);
+
+      const netProfitRes = await onRequest(
+        createMockContext('GET', 'http://localhost/api/reports/net-profit?days=30', adminAuth, null, db) as any
+      );
+      expect(netProfitRes.status).toBe(200);
+      const netProfit = await netProfitRes.json();
+      expect(netProfit.operating_expenses_cents).toBe(0);
+
+      // 8. Aislamiento multi-tenant: otra tienda ve 0 facturas y recibe 404 al consultar la de surtifacil
+      db.tables.negocios.push({
+        id: 'otra-tienda',
+        slug: 'otra-tienda',
+        nombre: 'Otra Tienda',
+        estado: 'activo',
+        plan_id: 'mensual_30d',
+      });
+      const otherListRes = await onRequest(
+        createMockContext('GET', 'http://localhost/api/supplier-payables', otherStoreAuth, null, db) as any
+      );
+      expect(otherListRes.status).toBe(200);
+      expect(await otherListRes.json()).toHaveLength(0);
+
+      const otherDetailRes = await onRequest(
+        createMockContext(
+          'GET',
+          `http://localhost/api/supplier-payables/${createdPayable.id}`,
+          otherStoreAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(otherDetailRes.status).toBe(404);
+
+      // 9. Al cerrar caja ya no permite anular el abono en efectivo de ese turno (409)
+      const closeRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/cash-closings',
+          adminAuth,
+          { initial_cash_cents: 20000000, breakdown: { bills: { '50000': 1 }, coins: {} } },
+          db
+        ) as any
+      );
+      expect(closeRes.status).toBe(201);
+      const closeData = await closeRes.json();
+      expect(closeData.supplier_payments_cash_cents).toBe(15000000);
+
+      const revertClosedRes = await onRequest(
+        createMockContext(
+          'DELETE',
+          `http://localhost/api/supplier-payables/${createdPayable.id}/payments/${cashPaymentId}`,
+          adminAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(revertClosedRes.status).toBe(409);
     });
   });
 });

@@ -38,6 +38,13 @@ import {
   validateOpenShiftInput,
 } from '../_lib/cashShiftAccounting';
 import {
+  computePayableDueState,
+  resolvePayableStatus,
+  summarizeSupplierPayables,
+  validateCreatePayableInput,
+  validatePayablePaymentInput,
+} from '../_lib/supplierPayablesAccounting';
+import {
   DEFAULT_LOYALTY_CONFIG,
   isValidCouponCode,
   isValidLoyaltyPhone,
@@ -289,6 +296,45 @@ async function aggregateShiftCashWithdrawals(
   } catch {
     return { count: 0, total_cents: 0 };
   }
+}
+
+async function aggregateShiftSupplierCashPayments(
+  db: D1Database,
+  negocioId: string,
+  openedAt: string
+): Promise<{ count: number; total_cents: number }> {
+  try {
+    const row = await db
+      .prepare(
+        "SELECT COUNT(*) as count, COALESCE(SUM(amount_cents), 0) as total_supplier_cash_cents FROM supplier_payable_payments WHERE negocio_id = ? AND payment_method = 'cash' AND created_at >= ?"
+      )
+      .bind(negocioId, openedAt)
+      .first<{ count: number; total_supplier_cash_cents: number }>();
+    return {
+      count: row?.count || 0,
+      total_cents: row?.total_supplier_cash_cents || 0,
+    };
+  } catch {
+    return { count: 0, total_cents: 0 };
+  }
+}
+
+function enrichSupplierPayableRow(row: any, paymentsCount?: number) {
+  const balanceCents = Math.max(0, Number(row.balance_cents) || 0);
+  const { due_state, days_until_due } = computePayableDueState({
+    status: row.status,
+    due_date: row.due_date,
+    balance_cents: balanceCents,
+  });
+  return {
+    ...row,
+    total_cents: Number(row.total_cents) || 0,
+    paid_cents: Number(row.paid_cents) || 0,
+    balance_cents: balanceCents,
+    due_state,
+    days_until_due,
+    ...(paymentsCount !== undefined ? { payments_count: paymentsCount } : {}),
+  };
 }
 
 async function loadNegocioLoyaltyConfig(
@@ -2861,12 +2907,20 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           activeShift?.id || null
         );
 
+        // 5. Abonos a cuentas por pagar a proveedores pagados en efectivo de caja durante el turno
+        const supplierCashPayments = await aggregateShiftSupplierCashPayments(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
           credit_payments_cash_cents: creditPaymentsCashCents,
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawals.total_cents,
+          supplier_payments_cash_cents: supplierCashPayments.total_cents,
         });
 
         return jsonResponse({
@@ -2880,6 +2934,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           expenses_cash_count: expensesCashCount,
           withdrawals_cash_cents: withdrawals.total_cents,
           withdrawals_cash_count: withdrawals.count,
+          supplier_payments_cash_cents: supplierCashPayments.total_cents,
+          supplier_payments_cash_count: supplierCashPayments.count,
           expected_cash_cents: expectedCashCents,
           other_sales: otherSales,
           active_shift: activeShift || null,
@@ -2971,12 +3027,20 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         );
         const withdrawalsCashCents = withdrawals.total_cents;
 
+        const supplierCashPayments = await aggregateShiftSupplierCashPayments(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+        const supplierPaymentsCashCents = supplierCashPayments.total_cents;
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
           credit_payments_cash_cents: creditPaymentsCashCents,
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawalsCashCents,
+          supplier_payments_cash_cents: supplierPaymentsCashCents,
         });
         const { difference_cents: differenceCents, status } = calculateClosingStatus(
           expectedCashCents,
@@ -2998,8 +3062,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               id, negocio_id, closing_number, opened_at, closed_at, closed_by_uid, closed_by_name,
               initial_cash_cents, sales_cash_cents, credit_payments_cash_cents, expected_cash_cents,
               counted_cash_cents, difference_cents, status, breakdown_json, notes, total_sales_count,
-              expenses_cash_cents, shift_id, shift_label, opened_by_uid, opened_by_name, withdrawals_cash_cents, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+              expenses_cash_cents, shift_id, shift_label, opened_by_uid, opened_by_name, withdrawals_cash_cents,
+              supplier_payments_cash_cents, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
           ).bind(
             closingId,
             auth.negocioId,
@@ -3023,7 +3088,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             activeShift?.shift_label || null,
             activeShift?.opened_by_uid || null,
             activeShift?.opened_by_name || null,
-            withdrawalsCashCents
+            withdrawalsCashCents,
+            supplierPaymentsCashCents
           ),
         ];
 
@@ -3324,12 +3390,19 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           0
         );
 
+        const supplierCashPayments = await aggregateShiftSupplierCashPayments(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
           credit_payments_cash_cents: creditPaymentsCashCents,
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawalsTotalCents,
+          supplier_payments_cash_cents: supplierCashPayments.total_cents,
         });
 
         return jsonResponse({
@@ -3347,6 +3420,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             expenses_cash_count: expensesCashCount,
             withdrawals_cash_cents: withdrawalsTotalCents,
             withdrawals_cash_count: withdrawalsList.length,
+            supplier_payments_cash_cents: supplierCashPayments.total_cents,
+            supplier_payments_cash_count: supplierCashPayments.count,
             expected_cash_cents: expectedCashCents,
             other_sales: otherSales,
             active_shift: activeShift || null,
@@ -4179,11 +4254,503 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           return errorResponse('No se puede eliminar: tiene órdenes asociadas', 400);
         }
 
+        const payableCount = await env.DB.prepare(
+          'SELECT COUNT(*) as count FROM supplier_payables WHERE supplier_id = ? AND negocio_id = ?'
+        )
+          .bind(supplierId, auth.negocioId)
+          .first<{ count: number }>()
+          .catch(() => ({ count: 0 }));
+
+        if (payableCount && payableCount.count > 0) {
+          return errorResponse('No se puede eliminar: tiene cuentas por pagar asociadas', 400);
+        }
+
         await env.DB.prepare('DELETE FROM suppliers WHERE id = ? AND negocio_id = ?')
           .bind(supplierId, auth.negocioId)
           .run();
 
         return jsonResponse({ success: true, id: supplierId });
+      }
+    }
+
+    // 7.1 Cuentas por Pagar a Proveedores (/supplier-payables)
+    if (path === '/supplier-payables' || path.startsWith('/supplier-payables/')) {
+      const auth = await authenticateRequest(request, env);
+      if (auth.user.role !== 'admin' && auth.user.role !== 'manager') {
+        return errorResponse(
+          'Solo administradores o gerentes pueden gestionar Cuentas por Pagar a proveedores.',
+          403
+        );
+      }
+
+      const subPath = path.replace(/^\/supplier-payables\/?/, '');
+
+      if (method === 'GET' && subPath === 'summary') {
+        const res = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE negocio_id = ? ORDER BY due_date ASC'
+        )
+          .bind(auth.negocioId)
+          .all<any>();
+        return jsonResponse(summarizeSupplierPayables(res.results || []));
+      }
+
+      if (method === 'GET' && !subPath) {
+        const statusFilter = url.searchParams.get('status');
+        const supplierFilter = url.searchParams.get('supplier_id');
+        const dueStateFilter = url.searchParams.get('due_state');
+
+        let sql = 'SELECT * FROM supplier_payables WHERE negocio_id = ?';
+        const bindings: unknown[] = [auth.negocioId];
+
+        if (statusFilter && statusFilter !== 'all') {
+          sql += ' AND status = ?';
+          bindings.push(statusFilter);
+        }
+        if (supplierFilter && supplierFilter !== 'all') {
+          sql += ' AND supplier_id = ?';
+          bindings.push(supplierFilter);
+        }
+        sql += ' ORDER BY due_date ASC, created_at DESC LIMIT 200';
+
+        const rowsRes = await env.DB.prepare(sql).bind(...bindings).all<any>();
+        const paymentsRes = await env.DB.prepare(
+          'SELECT payable_id, COUNT(*) as cnt FROM supplier_payable_payments WHERE negocio_id = ? GROUP BY payable_id'
+        )
+          .bind(auth.negocioId)
+          .all<{ payable_id: string; cnt: number }>()
+          .catch(() => ({ results: [] }));
+
+        const countsMap = new Map<string, number>();
+        for (const pRow of paymentsRes.results || []) {
+          countsMap.set(pRow.payable_id, Number(pRow.cnt) || 0);
+        }
+
+        let enriched = (rowsRes.results || []).map((row: any) =>
+          enrichSupplierPayableRow(row, countsMap.get(row.id) || 0)
+        );
+
+        if (dueStateFilter && dueStateFilter !== 'all') {
+          if (dueStateFilter === 'due_soon_or_today') {
+            enriched = enriched.filter(
+              (item) => item.due_state === 'due_soon' || item.due_state === 'due_today'
+            );
+          } else {
+            enriched = enriched.filter((item) => item.due_state === dueStateFilter);
+          }
+        }
+
+        enriched.sort((a, b) => {
+          const priority = (state: string) => {
+            if (state === 'overdue') return 0;
+            if (state === 'due_today') return 1;
+            if (state === 'due_soon') return 2;
+            if (state === 'upcoming') return 3;
+            if (state === 'paid') return 4;
+            return 5;
+          };
+          const diff = priority(a.due_state) - priority(b.due_state);
+          if (diff !== 0) return diff;
+          return String(a.due_date || '').localeCompare(String(b.due_date || ''));
+        });
+
+        return jsonResponse(enriched);
+      }
+
+      if (method === 'POST' && !subPath) {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const validated = validateCreatePayableInput(body);
+        if (!validated.valid) {
+          return errorResponse(validated.error, 400);
+        }
+
+        const supplier = await env.DB.prepare(
+          'SELECT id, name FROM suppliers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(validated.supplier_id, auth.negocioId)
+          .first<{ id: string; name: string }>();
+
+        if (!supplier) {
+          return errorResponse('Proveedor no encontrado en este negocio.', 404);
+        }
+
+        if (validated.purchase_order_id) {
+          const orderRow = await env.DB.prepare(
+            'SELECT id FROM purchase_orders WHERE id = ? AND negocio_id = ?'
+          )
+            .bind(validated.purchase_order_id, auth.negocioId)
+            .first<{ id: string }>();
+          if (!orderRow) {
+            return errorResponse('Orden de compra asociada no encontrada en este negocio.', 404);
+          }
+        }
+
+        const payableId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        const nowIso = new Date().toISOString();
+        const actorName = auth.user.displayName || auth.user.email;
+        const paidCents = validated.initial_paid_cents;
+        const balanceCents = Math.max(0, validated.total_cents - paidCents);
+        const status = resolvePayableStatus(validated.total_cents, paidCents);
+
+        const statements = [
+          env.DB.prepare(
+            `INSERT INTO supplier_payables (
+              id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+              issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+              created_by_uid, created_by_name, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            payableId,
+            auth.negocioId,
+            supplier.id,
+            supplier.name,
+            validated.purchase_order_id,
+            validated.invoice_number,
+            validated.issue_date,
+            validated.due_date,
+            validated.total_cents,
+            paidCents,
+            balanceCents,
+            status,
+            validated.notes,
+            auth.user.id,
+            actorName,
+            nowIso,
+            nowIso
+          ),
+        ];
+
+        let initialPaymentRecord: any = null;
+        if (paidCents > 0) {
+          const paymentId = `ppay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO supplier_payable_payments (
+                id, negocio_id, payable_id, supplier_id, amount_cents, payment_method,
+                reference, notes, paid_at, created_by_uid, created_by_name, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(
+              paymentId,
+              auth.negocioId,
+              payableId,
+              supplier.id,
+              paidCents,
+              validated.initial_payment_method,
+              validated.initial_payment_reference,
+              'Abono inicial al registrar factura',
+              nowIso,
+              auth.user.id,
+              actorName,
+              nowIso
+            )
+          );
+          initialPaymentRecord = {
+            id: paymentId,
+            negocio_id: auth.negocioId,
+            payable_id: payableId,
+            supplier_id: supplier.id,
+            amount_cents: paidCents,
+            payment_method: validated.initial_payment_method,
+            reference: validated.initial_payment_reference,
+            notes: 'Abono inicial al registrar factura',
+            paid_at: nowIso,
+            created_by_uid: auth.user.id,
+            created_by_name: actorName,
+            created_at: nowIso,
+          };
+        }
+
+        await env.DB.batch(statements);
+
+        const createdRow = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        const enriched = enrichSupplierPayableRow(
+          createdRow || {
+            id: payableId,
+            negocio_id: auth.negocioId,
+            supplier_id: supplier.id,
+            supplier_name: supplier.name,
+            purchase_order_id: validated.purchase_order_id,
+            invoice_number: validated.invoice_number,
+            issue_date: validated.issue_date,
+            due_date: validated.due_date,
+            total_cents: validated.total_cents,
+            paid_cents: paidCents,
+            balance_cents: balanceCents,
+            status,
+            notes: validated.notes,
+            created_by_uid: auth.user.id,
+            created_by_name: actorName,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+          initialPaymentRecord ? 1 : 0
+        );
+
+        return jsonResponse(
+          {
+            ...enriched,
+            payments: initialPaymentRecord ? [initialPaymentRecord] : [],
+          },
+          201
+        );
+      }
+
+      const paymentDeleteMatch = /^([^/]+)\/payments\/([^/]+)$/.exec(subPath);
+      if (method === 'DELETE' && paymentDeleteMatch) {
+        const payableId = decodeURIComponent(paymentDeleteMatch[1]);
+        const paymentId = decodeURIComponent(paymentDeleteMatch[2]);
+
+        const payable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+        if (!payable) {
+          return errorResponse('Factura por pagar no encontrada.', 404);
+        }
+
+        const payment = await env.DB.prepare(
+          'SELECT * FROM supplier_payable_payments WHERE id = ? AND payable_id = ? AND negocio_id = ?'
+        )
+          .bind(paymentId, payableId, auth.negocioId)
+          .first<any>();
+        if (!payment) {
+          return errorResponse('Abono no encontrado.', 404);
+        }
+
+        if (payment.payment_method === 'cash') {
+          const closedAfterPayment = await env.DB.prepare(
+            'SELECT id FROM cash_closings WHERE negocio_id = ? AND closed_at >= ? LIMIT 1'
+          )
+            .bind(auth.negocioId, payment.created_at || payment.paid_at)
+            .first<{ id: string }>()
+            .catch(() => null);
+          if (closedAfterPayment) {
+            return errorResponse('No se puede anular un abono en efectivo de un turno ya cerrado.', 409);
+          }
+        }
+
+        const nextPaidCents = Math.max(0, (Number(payable.paid_cents) || 0) - (Number(payment.amount_cents) || 0));
+        const nextBalanceCents = Math.max(0, (Number(payable.total_cents) || 0) - nextPaidCents);
+        const nextStatus = resolvePayableStatus(payable.total_cents, nextPaidCents, payable.status);
+        const nowIso = new Date().toISOString();
+
+        await env.DB.batch([
+          env.DB.prepare(
+            'DELETE FROM supplier_payable_payments WHERE id = ? AND payable_id = ? AND negocio_id = ?'
+          ).bind(paymentId, payableId, auth.negocioId),
+          env.DB.prepare(
+            'UPDATE supplier_payables SET paid_cents = ?, balance_cents = ?, status = ?, updated_at = ? WHERE id = ? AND negocio_id = ?'
+          ).bind(nextPaidCents, nextBalanceCents, nextStatus, nowIso, payableId, auth.negocioId),
+        ]);
+
+        const updatedPayable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        const remainingPayments = await env.DB.prepare(
+          'SELECT * FROM supplier_payable_payments WHERE payable_id = ? AND negocio_id = ? ORDER BY paid_at DESC, created_at DESC'
+        )
+          .bind(payableId, auth.negocioId)
+          .all<any>();
+
+        return jsonResponse({
+          success: true,
+          deletedPaymentId: paymentId,
+          payable: {
+            ...enrichSupplierPayableRow(
+              updatedPayable || {
+                ...payable,
+                paid_cents: nextPaidCents,
+                balance_cents: nextBalanceCents,
+                status: nextStatus,
+                updated_at: nowIso,
+              },
+              (remainingPayments.results || []).length
+            ),
+            payments: remainingPayments.results || [],
+          },
+        });
+      }
+
+      const paymentPostMatch = /^([^/]+)\/payments$/.exec(subPath);
+      if (method === 'POST' && paymentPostMatch) {
+        const payableId = decodeURIComponent(paymentPostMatch[1]);
+        const payable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        if (!payable) {
+          return errorResponse('Factura por pagar no encontrada.', 404);
+        }
+        if (payable.status === 'cancelled') {
+          return errorResponse('No se pueden registrar abonos en una factura anulada.', 409);
+        }
+        if (payable.status === 'paid' || Number(payable.balance_cents) <= 0) {
+          return errorResponse('Esta factura ya se encuentra saldada en su totalidad.', 409);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const validated = validatePayablePaymentInput(body, Number(payable.balance_cents) || 0);
+        if (!validated.valid) {
+          return errorResponse(validated.error, 400);
+        }
+
+        const paymentId = `ppay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        const nowIso = new Date().toISOString();
+        const actorName = auth.user.displayName || auth.user.email;
+        const nextPaidCents = (Number(payable.paid_cents) || 0) + validated.amount_cents;
+        const nextBalanceCents = Math.max(0, (Number(payable.total_cents) || 0) - nextPaidCents);
+        const nextStatus = resolvePayableStatus(payable.total_cents, nextPaidCents);
+
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO supplier_payable_payments (
+              id, negocio_id, payable_id, supplier_id, amount_cents, payment_method,
+              reference, notes, paid_at, created_by_uid, created_by_name, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            paymentId,
+            auth.negocioId,
+            payableId,
+            payable.supplier_id,
+            validated.amount_cents,
+            validated.payment_method,
+            validated.reference,
+            validated.notes,
+            nowIso,
+            auth.user.id,
+            actorName,
+            nowIso
+          ),
+          env.DB.prepare(
+            'UPDATE supplier_payables SET paid_cents = ?, balance_cents = ?, status = ?, updated_at = ? WHERE id = ? AND negocio_id = ?'
+          ).bind(nextPaidCents, nextBalanceCents, nextStatus, nowIso, payableId, auth.negocioId),
+        ]);
+
+        const updatedPayable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        const allPayments = await env.DB.prepare(
+          'SELECT * FROM supplier_payable_payments WHERE payable_id = ? AND negocio_id = ? ORDER BY paid_at DESC, created_at DESC'
+        )
+          .bind(payableId, auth.negocioId)
+          .all<any>();
+
+        const createdPayment =
+          (allPayments.results || []).find((p: any) => p.id === paymentId) || {
+            id: paymentId,
+            negocio_id: auth.negocioId,
+            payable_id: payableId,
+            supplier_id: payable.supplier_id,
+            amount_cents: validated.amount_cents,
+            payment_method: validated.payment_method,
+            reference: validated.reference,
+            notes: validated.notes,
+            paid_at: nowIso,
+            created_by_uid: auth.user.id,
+            created_by_name: actorName,
+            created_at: nowIso,
+          };
+
+        return jsonResponse(
+          {
+            payment: createdPayment,
+            payable: {
+              ...enrichSupplierPayableRow(
+                updatedPayable || {
+                  ...payable,
+                  paid_cents: nextPaidCents,
+                  balance_cents: nextBalanceCents,
+                  status: nextStatus,
+                  updated_at: nowIso,
+                },
+                (allPayments.results || []).length
+              ),
+              payments: allPayments.results || [],
+            },
+          },
+          201
+        );
+      }
+
+      const cancelMatch = /^([^/]+)\/cancel$/.exec(subPath);
+      if (method === 'PUT' && cancelMatch) {
+        const payableId = decodeURIComponent(cancelMatch[1]);
+        const payable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        if (!payable) {
+          return errorResponse('Factura por pagar no encontrada.', 404);
+        }
+        if (payable.status === 'cancelled') {
+          return errorResponse('La factura ya está anulada.', 409);
+        }
+        if (Number(payable.paid_cents) > 0) {
+          return errorResponse(
+            'No se puede anular una factura con abonos registrados. Revierte los abonos primero.',
+            409
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        await env.DB.prepare(
+          "UPDATE supplier_payables SET status = 'cancelled', balance_cents = 0, updated_at = ? WHERE id = ? AND negocio_id = ?"
+        )
+          .bind(nowIso, payableId, auth.negocioId)
+          .run();
+
+        const updatedPayable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        return jsonResponse(
+          enrichSupplierPayableRow(
+            updatedPayable || { ...payable, status: 'cancelled', balance_cents: 0, updated_at: nowIso },
+            0
+          )
+        );
+      }
+
+      if (method === 'GET' && subPath && !subPath.includes('/')) {
+        const payableId = decodeURIComponent(subPath);
+        const payable = await env.DB.prepare(
+          'SELECT * FROM supplier_payables WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(payableId, auth.negocioId)
+          .first<any>();
+
+        if (!payable) {
+          return errorResponse('Factura por pagar no encontrada.', 404);
+        }
+
+        const paymentsRes = await env.DB.prepare(
+          'SELECT * FROM supplier_payable_payments WHERE payable_id = ? AND negocio_id = ? ORDER BY paid_at DESC, created_at DESC'
+        )
+          .bind(payableId, auth.negocioId)
+          .all<any>();
+
+        const paymentsList = paymentsRes.results || [];
+        return jsonResponse({
+          ...enrichSupplierPayableRow(payable, paymentsList.length),
+          payments: paymentsList,
+        });
       }
     }
 

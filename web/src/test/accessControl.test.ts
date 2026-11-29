@@ -17,6 +17,7 @@ describe('route authorization matrix', () => {
     ['employees', false, false, true],
     ['suppliers', false, true, true],
     ['orders', false, true, true],
+    ['payables', false, true, true],
     ['reports', true, true, true],
     ['margins', false, true, true],
     ['restock', false, true, true],

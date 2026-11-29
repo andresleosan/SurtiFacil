@@ -319,6 +319,7 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       opened_by_uid TEXT,
       opened_by_name TEXT,
       withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0,
+      supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now'))
     )`
   );
@@ -539,6 +540,65 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
     'CREATE INDEX IF NOT EXISTS idx_inventory_kardex_negocio_date ON inventory_kardex(negocio_id, created_at DESC)'
   );
 
+  await safeRun(
+    db,
+    `CREATE TABLE IF NOT EXISTS supplier_payables (
+      id TEXT PRIMARY KEY,
+      negocio_id TEXT NOT NULL DEFAULT 'surtifacil',
+      supplier_id TEXT NOT NULL,
+      supplier_name TEXT NOT NULL,
+      purchase_order_id TEXT,
+      invoice_number TEXT NOT NULL,
+      issue_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      total_cents INTEGER NOT NULL,
+      paid_cents INTEGER NOT NULL DEFAULT 0,
+      balance_cents INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      notes TEXT,
+      created_by_uid TEXT NOT NULL DEFAULT 'system',
+      created_by_name TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    )`
+  );
+
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_supplier_payables_negocio_due ON supplier_payables(negocio_id, status, due_date ASC)'
+  );
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_supplier_payables_supplier ON supplier_payables(negocio_id, supplier_id)'
+  );
+
+  await safeRun(
+    db,
+    `CREATE TABLE IF NOT EXISTS supplier_payable_payments (
+      id TEXT PRIMARY KEY,
+      negocio_id TEXT NOT NULL DEFAULT 'surtifacil',
+      payable_id TEXT NOT NULL,
+      supplier_id TEXT NOT NULL,
+      amount_cents INTEGER NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      reference TEXT,
+      notes TEXT,
+      paid_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_by_uid TEXT NOT NULL DEFAULT 'system',
+      created_by_name TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    )`
+  );
+
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_payable ON supplier_payable_payments(negocio_id, payable_id, paid_at DESC)'
+  );
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_date ON supplier_payable_payments(negocio_id, payment_method, created_at DESC)'
+  );
+
   // 2. Migrar columnas faltantes en tablas preexistentes de Fase 1
   const alterColumns = [
     // users
@@ -640,6 +700,7 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
     'ALTER TABLE cash_closings ADD COLUMN opened_by_uid TEXT',
     'ALTER TABLE cash_closings ADD COLUMN opened_by_name TEXT',
     'ALTER TABLE cash_closings ADD COLUMN withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE cash_closings ADD COLUMN supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0',
   ];
 
   for (const sql of alterColumns) {
@@ -1297,6 +1358,60 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       48, 0, 48, 340000, 450000, 16320000, 'seed-init', 'Inventario inicial de bodega',
       'system', 'Sistema SurtiFácil', datetime('now')
     )`
+  );
+
+  // 10. Distribuidoras adicionales y Cuentas por Pagar iniciales para 'surtifacil'
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO suppliers (
+      id, negocio_id, name, contact_name, phone, email, address, category, active, total_orders, total_spent_cents, lead_time_days, created_at
+    ) VALUES ('supp-bavaria', 'surtifacil', 'Bavaria / Ab-InBev Medellín', 'Andrés Mejía', '3005551122', 'pedidos@bavaria.co', 'Zona Industrial Sur, Itagüí', 'Bebidas y Licores', 1, 4, 24000000, 2, datetime('now'))`
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO suppliers (
+      id, negocio_id, name, contact_name, phone, email, address, category, active, total_orders, total_spent_cents, lead_time_days, created_at
+    ) VALUES ('supp-postobon', 'surtifacil', 'Postobón Distribuidora Sur', 'Claudia Ríos', '3104448899', 'cartera@postobon.co', 'Autopista Sur, Medellín', 'Bebidas y Licores', 1, 3, 15000000, 2, datetime('now'))`
+  );
+
+  const threeDaysAgoIso = new Date(Date.now() - 3 * 86400000).toISOString();
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO supplier_payables (
+      id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+      issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+      created_by_uid, created_by_name, created_at, updated_at
+    ) VALUES (?, 'surtifacil', 'supp-bavaria', 'Bavaria / Ab-InBev Medellín', NULL, 'FAC-BAV-4410', ?, ?, 68000000, 0, 68000000, 'pending', 'Pedido semanal de cerveza y malta a 15 días', 'system', 'Sistema SurtiFácil', datetime('now'), datetime('now'))`,
+    [futureIsoDate(-17), futureIsoDate(-2)]
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO supplier_payables (
+      id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+      issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+      created_by_uid, created_by_name, created_at, updated_at
+    ) VALUES (?, 'surtifacil', 'supp-colanta', 'Cooperativa Colanta Medellín', NULL, 'FAC-COL-8821', ?, ?, 45000000, 15000000, 30000000, 'partial', 'Lácteos y quesitos semana en curso', 'system', 'Sistema SurtiFácil', datetime('now'), datetime('now'))`,
+    [futureIsoDate(-7), futureIsoDate(3)]
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO supplier_payable_payments (
+      id, negocio_id, payable_id, supplier_id, amount_cents, payment_method, reference, notes, paid_at, created_by_uid, created_by_name, created_at
+    ) VALUES ('ppay-seed-colanta-1', 'surtifacil', 'pay-seed-colanta-1', 'supp-colanta', 15000000, 'transfer', 'NEQ-90412', 'Abono inicial por transferencia Nequi', ?, 'system', 'Don Carlos (Administrador)', ?)`,
+    [threeDaysAgoIso, threeDaysAgoIso]
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO supplier_payables (
+      id, negocio_id, supplier_id, supplier_name, purchase_order_id, invoice_number,
+      issue_date, due_date, total_cents, paid_cents, balance_cents, status, notes,
+      created_by_uid, created_by_name, created_at, updated_at
+    ) VALUES (?, 'surtifacil', 'supp-mayorista', 'Central Mayorista Bloque 14', NULL, 'REM-MAY-1204', ?, ?, 32000000, 0, 32000000, 'pending', 'Bultos de arroz, fríjol y panela', 'system', 'Sistema SurtiFácil', datetime('now'), datetime('now'))`,
+    [futureIsoDate(-1), futureIsoDate(14)]
   );
 
   schemaMigrated = true;

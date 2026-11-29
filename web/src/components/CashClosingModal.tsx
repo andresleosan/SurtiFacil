@@ -97,7 +97,8 @@ export function CashClosingModal({ isOpen, onClose, onClosedSuccess }: CashClosi
           shiftSummary.sales_cash_cents +
           shiftSummary.credit_payments_cash_cents -
           (shiftSummary.expenses_cash_cents || 0) -
-          (shiftSummary.withdrawals_cash_cents || 0),
+          (shiftSummary.withdrawals_cash_cents || 0) -
+          (shiftSummary.supplier_payments_cash_cents || 0),
       });
     }
   };
@@ -315,6 +316,13 @@ export function CashClosingModal({ isOpen, onClose, onClosedSuccess }: CashClosi
               </div>
             )}
 
+            {(savedClosing.supplier_payments_cash_cents || 0) > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between">
+                <span className="font-semibold">🏭 Abonos a Proveedores pagados desde caja:</span>
+                <span className="font-black tabular-nums">-{formatCentsCOP(savedClosing.supplier_payments_cash_cents || 0)}</span>
+              </div>
+            )}
+
             {(savedClosing.opened_by_name || savedClosing.closed_by_name) && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
                 {savedClosing.opened_by_name && (
@@ -434,6 +442,16 @@ export function CashClosingModal({ isOpen, onClose, onClosedSuccess }: CashClosi
                     -{formatCentsCOP(shiftSummary?.withdrawals_cash_cents || 0)}
                   </span>
                 </div>
+                {(shiftSummary?.supplier_payments_cash_cents || 0) > 0 && (
+                  <div className="bg-slate-800/60 p-2.5 rounded-xl">
+                    <span className="text-slate-400 block">
+                      Abonos Proveedores ({shiftSummary?.supplier_payments_cash_count || 0})
+                    </span>
+                    <span className="text-sm font-bold text-amber-300 tabular-nums">
+                      -{formatCentsCOP(shiftSummary?.supplier_payments_cash_cents || 0)}
+                    </span>
+                  </div>
+                )}
                 <div className="bg-slate-800/90 p-2.5 rounded-xl border border-slate-700 col-span-2 sm:col-span-1">
                   <span className="text-slate-300 font-semibold block">Total Esperado</span>
                   <span className="text-base font-black text-amber-300 tabular-nums">

@@ -26,6 +26,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { page: 'reports', label: 'Reportes', icon: 'chart' },
   { page: 'suppliers', label: 'Proveedores', icon: 'truck' },
   { page: 'orders', label: 'Pedidos', icon: 'clipboard' },
+  { page: 'payables', label: 'Cuentas por Pagar', icon: 'wallet' },
   { page: 'whatsapp', label: 'WhatsApp', icon: 'chat' },
   { page: 'loyalty', label: 'Club de Puntos', icon: 'gift' },
   { page: 'employees', label: 'Empleados', icon: 'users' },
@@ -57,7 +58,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     id: 'purchases',
     label: 'Proveedores y Compras',
     icon: '🚚',
-    pages: ['suppliers', 'orders'],
+    pages: ['suppliers', 'orders', 'payables'],
   },
   {
     id: 'channels',

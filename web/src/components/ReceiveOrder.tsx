@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from 'react';
 import { PurchaseOrder } from '../firebase/db';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { receiveOrderItems, ReceiveItem } from '../services/supplierService';
+import { createSupplierPayable } from '../services/supplierPayablesService';
+import { addDaysToIsoDate, getLocalTodayIso } from '../utils/supplierPayablesAccounting';
 import { Icon } from './ui/Icon';
 import { Modal } from './ui/Modal';
 
@@ -30,6 +32,11 @@ const ReceiveOrder = ({ order, onClose, onReceived }: ReceiveOrderProps) => {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>('');
+  const [registerAsPayable, setRegisterAsPayable] = useState(false);
+  const [payableInvoiceNumber, setPayableInvoiceNumber] = useState(
+    () => `FAC-${order.id.slice(0, 6).toUpperCase()}`
+  );
+  const [payableTermDays, setPayableTermDays] = useState(15);
 
   useEffect(() => {
     setError('');
@@ -82,6 +89,25 @@ const ReceiveOrder = ({ order, onClose, onReceived }: ReceiveOrderProps) => {
       }
 
       await receiveOrderItems(order.id, receives);
+      if (registerAsPayable) {
+        const receivedBatchTotalCents = receives.reduce(
+          (sum, r) => sum + r.received_quantity * (r.final_cost_cents || 0),
+          0
+        );
+        if (receivedBatchTotalCents > 0) {
+          const todayIso = getLocalTodayIso();
+          await createSupplierPayable({
+            supplier_id: order.supplierId,
+            invoice_number:
+              payableInvoiceNumber.trim() || `FAC-${order.id.slice(0, 6).toUpperCase()}`,
+            total_cents: receivedBatchTotalCents,
+            issue_date: todayIso,
+            due_date: addDaysToIsoDate(todayIso, payableTermDays),
+            purchase_order_id: order.id,
+            notes: `Generada al recibir orden #${order.id.slice(0, 8)}`,
+          });
+        }
+      }
       onReceived();
       onClose();
     } catch (err: any) {
@@ -281,6 +307,52 @@ const ReceiveOrder = ({ order, onClose, onReceived }: ReceiveOrderProps) => {
             </table>
           </div>
         )}
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-3">
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-800">
+            <input
+              type="checkbox"
+              checked={registerAsPayable}
+              onChange={(e) => setRegisterAsPayable(e.target.checked)}
+              className="h-5 w-5 rounded border-slate-300 text-sf-primary focus:ring-sf-primary"
+            />
+            <span>💳 Registrar esta recepción como Factura a Crédito (Cuentas por Pagar)</span>
+          </label>
+
+          {registerAsPayable && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor={`${idPrefix}-payable-invoice`} className="mb-1 block text-xs font-medium text-slate-700">
+                  # Factura / Remisión
+                </label>
+                <input
+                  id={`${idPrefix}-payable-invoice`}
+                  type="text"
+                  value={payableInvoiceNumber}
+                  onChange={(e) => setPayableInvoiceNumber(e.target.value)}
+                  className="input min-h-[44px] text-base sm:text-sm"
+                  placeholder="Ej: FAC-1042"
+                />
+              </div>
+              <div>
+                <label htmlFor={`${idPrefix}-payable-term`} className="mb-1 block text-xs font-medium text-slate-700">
+                  Plazo de Crédito (días)
+                </label>
+                <select
+                  id={`${idPrefix}-payable-term`}
+                  value={payableTermDays}
+                  onChange={(e) => setPayableTermDays(Number(e.target.value) || 15)}
+                  className="input min-h-[44px] text-base sm:text-sm"
+                >
+                  <option value={7}>+7 días</option>
+                  <option value={15}>+15 días</option>
+                  <option value={30}>+30 días</option>
+                  <option value={45}>+45 días</option>
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </Modal>
   );

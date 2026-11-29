@@ -24,6 +24,15 @@ import {
   isSaleVoided,
   resolveSalePaymentBreakdown,
 } from '../../web/functions/_lib/saleAccounting';
+import {
+  addDaysToIsoDate,
+  computePayableDueState,
+  getLocalTodayIso,
+  resolvePayableStatus,
+  summarizeSupplierPayables,
+  validateCreatePayableInput,
+  validatePayablePaymentInput,
+} from '../../web/functions/_lib/supplierPayablesAccounting';
 
 export function createFakeFirebaseJwt(uid: string, email: string): string {
   const toBase64Url = (obj: Record<string, unknown>) =>
@@ -237,6 +246,110 @@ export async function setupProductionE2EHarness(page: Page) {
   const cashShifts: Array<Record<string, any>> = [];
   let cashWithdrawals: Array<Record<string, any>> = [];
   let shrinkageEntries: Array<Record<string, any>> = [];
+
+  const suppliersList: Array<Record<string, any>> = [
+    {
+      id: 'supp-bavaria',
+      negocio_id: 'surtifacil',
+      name: 'Bavaria / Ab-InBev Medellín',
+      contact_name: 'Andrés Mejía',
+      phone: '3005551122',
+      email: 'pedidos@bavaria.co',
+      category: 'Bebidas y Licores',
+      active: 1,
+      total_orders: 4,
+      total_spent_cents: 24000000,
+      lead_time_days: 2,
+      created_at: new Date().toISOString(),
+    },
+    {
+      id: 'supp-colanta',
+      negocio_id: 'surtifacil',
+      name: 'Cooperativa Colanta Medellín',
+      contact_name: 'Jorge Peláez',
+      phone: '3001112233',
+      email: 'pedidos@colanta.com.co',
+      category: 'Lácteos y Huevos',
+      active: 1,
+      total_orders: 5,
+      total_spent_cents: 18500000,
+      lead_time_days: 1,
+      created_at: new Date().toISOString(),
+    },
+    {
+      id: 'supp-postobon',
+      negocio_id: 'surtifacil',
+      name: 'Postobón Distribuidora Sur',
+      contact_name: 'Claudia Ríos',
+      phone: '3104448899',
+      email: 'cartera@postobon.co',
+      category: 'Bebidas y Licores',
+      active: 1,
+      total_orders: 3,
+      total_spent_cents: 15000000,
+      lead_time_days: 2,
+      created_at: new Date().toISOString(),
+    },
+  ];
+
+  const todayIsoLocal = getLocalTodayIso();
+  const threeDaysAgoIso = new Date(Date.now() - 3 * 86400000).toISOString();
+  const supplierPayables: Array<Record<string, any>> = [
+    {
+      id: 'pay-e2e-bavaria-1',
+      negocio_id: 'surtifacil',
+      supplier_id: 'supp-bavaria',
+      supplier_name: 'Bavaria / Ab-InBev Medellín',
+      purchase_order_id: null,
+      invoice_number: 'FAC-BAV-4410',
+      issue_date: addDaysToIsoDate(todayIsoLocal, -17),
+      due_date: addDaysToIsoDate(todayIsoLocal, -2),
+      total_cents: 68000000,
+      paid_cents: 0,
+      balance_cents: 68000000,
+      status: 'pending',
+      notes: 'Pedido semanal de cerveza y malta a 15 días',
+      created_by_uid: adminUser.id,
+      created_by_name: adminUser.displayName,
+      created_at: threeDaysAgoIso,
+      updated_at: threeDaysAgoIso,
+    },
+    {
+      id: 'pay-e2e-colanta-1',
+      negocio_id: 'surtifacil',
+      supplier_id: 'supp-colanta',
+      supplier_name: 'Cooperativa Colanta Medellín',
+      purchase_order_id: null,
+      invoice_number: 'FAC-COL-8821',
+      issue_date: addDaysToIsoDate(todayIsoLocal, -7),
+      due_date: addDaysToIsoDate(todayIsoLocal, 3),
+      total_cents: 45000000,
+      paid_cents: 15000000,
+      balance_cents: 30000000,
+      status: 'partial',
+      notes: 'Lácteos y quesitos semana en curso',
+      created_by_uid: adminUser.id,
+      created_by_name: adminUser.displayName,
+      created_at: threeDaysAgoIso,
+      updated_at: threeDaysAgoIso,
+    },
+  ];
+  let supplierPayablePayments: Array<Record<string, any>> = [
+    {
+      id: 'ppay-e2e-colanta-1',
+      negocio_id: 'surtifacil',
+      payable_id: 'pay-e2e-colanta-1',
+      supplier_id: 'supp-colanta',
+      amount_cents: 15000000,
+      payment_method: 'transfer',
+      reference: 'NEQ-90412',
+      notes: 'Abono inicial por transferencia Nequi',
+      paid_at: threeDaysAgoIso,
+      created_by_uid: adminUser.id,
+      created_by_name: adminUser.displayName,
+      created_at: threeDaysAgoIso,
+    },
+  ];
 
   let loyaltyConfig = { ...DEFAULT_LOYALTY_CONFIG };
   const loyaltyAccounts: Array<Record<string, any>> = [
@@ -1543,6 +1656,13 @@ export async function setupProductionE2EHarness(page: Page) {
         ? cashWithdrawals.filter((w) => w.shift_id === activeShift.id || !w.shift_id)
         : cashWithdrawals;
       const withdrawalsCashCents = shiftWithList.reduce((sum, w) => sum + (w.amount_cents || 0), 0);
+      const shiftSupplierCashList = supplierPayablePayments.filter(
+        (p) => p.payment_method === 'cash' && p.created_at >= openedAt
+      );
+      const supplierPaymentsCashCents = shiftSupplierCashList.reduce(
+        (sum, p) => sum + (p.amount_cents || 0),
+        0
+      );
       return {
         activeShift,
         initialCashCents,
@@ -1554,7 +1674,14 @@ export async function setupProductionE2EHarness(page: Page) {
         withdrawalsList: shiftWithList,
         withdrawalsCashCents,
         withdrawalsCashCount: shiftWithList.length,
-        expectedCashCents: initialCashCents + salesCashCents - expensesCashCents - withdrawalsCashCents,
+        supplierPaymentsCashCents,
+        supplierPaymentsCashCount: shiftSupplierCashList.length,
+        expectedCashCents:
+          initialCashCents +
+          salesCashCents -
+          expensesCashCents -
+          withdrawalsCashCents -
+          supplierPaymentsCashCents,
       };
     };
 
@@ -1576,6 +1703,8 @@ export async function setupProductionE2EHarness(page: Page) {
           expenses_cash_count: m.expensesCashCount,
           withdrawals_cash_cents: m.withdrawalsCashCents,
           withdrawals_cash_count: m.withdrawalsCashCount,
+          supplier_payments_cash_cents: m.supplierPaymentsCashCents,
+          supplier_payments_cash_count: m.supplierPaymentsCashCount,
           expected_cash_cents: m.expectedCashCents,
           other_sales: [],
           active_shift: m.activeShift,
@@ -1795,6 +1924,8 @@ export async function setupProductionE2EHarness(page: Page) {
         expenses_cash_count: m.expensesCashCount,
         withdrawals_cash_cents: m.withdrawalsCashCents,
         withdrawals_cash_count: m.withdrawalsCashCount,
+        supplier_payments_cash_cents: m.supplierPaymentsCashCents,
+        supplier_payments_cash_count: m.supplierPaymentsCashCount,
         expected_cash_cents: m.expectedCashCents,
         other_sales: [],
         active_shift: m.activeShift,
@@ -1858,6 +1989,7 @@ export async function setupProductionE2EHarness(page: Page) {
         credit_payments_cash_cents: 0,
         expenses_cash_cents: m.expensesCashCents,
         withdrawals_cash_cents: m.withdrawalsCashCents,
+        supplier_payments_cash_cents: m.supplierPaymentsCashCents,
         shift_id: m.activeShift?.id || null,
         shift_number: m.activeShift?.shift_number ?? null,
         shift_label: m.activeShift?.shift_label || null,
@@ -1887,6 +2019,188 @@ export async function setupProductionE2EHarness(page: Page) {
     }
     if (pathname === '/cash-closings' && method === 'GET') {
       return jsonResponse(cashClosings);
+    }
+
+    // Proveedores y Cuentas por Pagar
+    if (pathname === '/suppliers' && method === 'GET') {
+      return jsonResponse(suppliersList);
+    }
+    if (pathname === '/suppliers' && method === 'POST') {
+      const created = {
+        id: `supp-e2e-${Date.now()}`,
+        negocio_id: 'surtifacil',
+        name: body.name || 'Proveedor E2E',
+        contact_name: body.contact_name || null,
+        phone: body.phone || null,
+        email: body.email || null,
+        address: body.address || null,
+        category: body.category || 'General',
+        active: 1,
+        total_orders: 0,
+        total_spent_cents: 0,
+        lead_time_days: body.lead_time_days ?? 0,
+        created_at: new Date().toISOString(),
+      };
+      suppliersList.push(created);
+      return jsonResponse(created, 201);
+    }
+
+    if (pathname === '/supplier-payables' || pathname.startsWith('/supplier-payables/')) {
+      if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return jsonResponse(
+          { error: 'Solo administradores o gerentes pueden gestionar Cuentas por Pagar a proveedores.' },
+          403
+        );
+      }
+
+      const enrichE2EPayable = (row: Record<string, any>) => {
+        const { due_state, days_until_due } = computePayableDueState({
+          status: row.status,
+          due_date: row.due_date,
+          balance_cents: row.balance_cents,
+        });
+        const payments = supplierPayablePayments
+          .filter((p) => p.payable_id === row.id)
+          .sort((a, b) => new Date(b.paid_at).getTime() - new Date(a.paid_at).getTime());
+        return {
+          ...row,
+          due_state,
+          days_until_due,
+          payments_count: payments.length,
+          payments,
+        };
+      };
+
+      const subPath = pathname.replace(/^\/supplier-payables\/?/, '');
+      if (subPath === 'summary' && method === 'GET') {
+        return jsonResponse(summarizeSupplierPayables(supplierPayables as any));
+      }
+      if (!subPath && method === 'GET') {
+        return jsonResponse(supplierPayables.map(enrichE2EPayable));
+      }
+      if (!subPath && method === 'POST') {
+        const validated = validateCreatePayableInput(body);
+        if (!validated.valid) {
+          return jsonResponse({ error: validated.error }, 400);
+        }
+        const supplier = suppliersList.find((s) => s.id === validated.supplier_id);
+        if (!supplier) {
+          return jsonResponse({ error: 'Proveedor no encontrado en este negocio.' }, 404);
+        }
+        const payableId = `pay-e2e-${Date.now()}-${supplierPayables.length + 1}`;
+        const nowIso = new Date().toISOString();
+        const paidCents = validated.initial_paid_cents;
+        const balanceCents = Math.max(0, validated.total_cents - paidCents);
+        const created = {
+          id: payableId,
+          negocio_id: 'surtifacil',
+          supplier_id: supplier.id,
+          supplier_name: supplier.name,
+          purchase_order_id: validated.purchase_order_id,
+          invoice_number: validated.invoice_number,
+          issue_date: validated.issue_date,
+          due_date: validated.due_date,
+          total_cents: validated.total_cents,
+          paid_cents: paidCents,
+          balance_cents: balanceCents,
+          status: resolvePayableStatus(validated.total_cents, paidCents),
+          notes: validated.notes,
+          created_by_uid: actor.id,
+          created_by_name: actor.displayName,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        supplierPayables.unshift(created);
+        if (paidCents > 0) {
+          supplierPayablePayments.unshift({
+            id: `ppay-e2e-${Date.now()}`,
+            negocio_id: 'surtifacil',
+            payable_id: payableId,
+            supplier_id: supplier.id,
+            amount_cents: paidCents,
+            payment_method: validated.initial_payment_method,
+            reference: validated.initial_payment_reference,
+            notes: 'Abono inicial al registrar factura',
+            paid_at: nowIso,
+            created_by_uid: actor.id,
+            created_by_name: actor.displayName,
+            created_at: nowIso,
+          });
+        }
+        return jsonResponse(enrichE2EPayable(created), 201);
+      }
+
+      const deletePayMatch = /^([^/]+)\/payments\/([^/]+)$/.exec(subPath);
+      if (deletePayMatch && method === 'DELETE') {
+        const payableId = decodeURIComponent(deletePayMatch[1]);
+        const paymentId = decodeURIComponent(deletePayMatch[2]);
+        const target = supplierPayables.find((p) => p.id === payableId);
+        const payment = supplierPayablePayments.find((p) => p.id === paymentId && p.payable_id === payableId);
+        if (!target || !payment) {
+          return jsonResponse({ error: 'Registro no encontrado.' }, 404);
+        }
+        supplierPayablePayments = supplierPayablePayments.filter((p) => p.id !== paymentId);
+        target.paid_cents = Math.max(0, target.paid_cents - payment.amount_cents);
+        target.balance_cents = Math.max(0, target.total_cents - target.paid_cents);
+        target.status = resolvePayableStatus(target.total_cents, target.paid_cents, target.status);
+        return jsonResponse({ success: true, deletedPaymentId: paymentId, payable: enrichE2EPayable(target) });
+      }
+
+      const payMatch = /^([^/]+)\/payments$/.exec(subPath);
+      if (payMatch && method === 'POST') {
+        const payableId = decodeURIComponent(payMatch[1]);
+        const target = supplierPayables.find((p) => p.id === payableId);
+        if (!target) {
+          return jsonResponse({ error: 'Factura por pagar no encontrada.' }, 404);
+        }
+        if (target.status === 'paid' || target.balance_cents <= 0) {
+          return jsonResponse({ error: 'Esta factura ya se encuentra saldada en su totalidad.' }, 409);
+        }
+        const validated = validatePayablePaymentInput(body, target.balance_cents);
+        if (!validated.valid) {
+          return jsonResponse({ error: validated.error }, 400);
+        }
+        const nowIso = new Date().toISOString();
+        const payment = {
+          id: `ppay-e2e-${Date.now()}-${supplierPayablePayments.length + 1}`,
+          negocio_id: 'surtifacil',
+          payable_id: target.id,
+          supplier_id: target.supplier_id,
+          amount_cents: validated.amount_cents,
+          payment_method: validated.payment_method,
+          reference: validated.reference,
+          notes: validated.notes,
+          paid_at: nowIso,
+          created_by_uid: actor.id,
+          created_by_name: actor.displayName,
+          created_at: nowIso,
+        };
+        supplierPayablePayments.unshift(payment);
+        target.paid_cents += validated.amount_cents;
+        target.balance_cents = Math.max(0, target.total_cents - target.paid_cents);
+        target.status = resolvePayableStatus(target.total_cents, target.paid_cents);
+        target.updated_at = nowIso;
+        return jsonResponse({ payment, payable: enrichE2EPayable(target) }, 201);
+      }
+
+      const cancelMatch = /^([^/]+)\/cancel$/.exec(subPath);
+      if (cancelMatch && method === 'PUT') {
+        const payableId = decodeURIComponent(cancelMatch[1]);
+        const target = supplierPayables.find((p) => p.id === payableId);
+        if (!target) return jsonResponse({ error: 'Factura no encontrada.' }, 404);
+        if (target.paid_cents > 0) {
+          return jsonResponse({ error: 'No se puede anular una factura con abonos registrados.' }, 409);
+        }
+        target.status = 'cancelled';
+        target.balance_cents = 0;
+        return jsonResponse(enrichE2EPayable(target));
+      }
+
+      if (subPath && !subPath.includes('/') && method === 'GET') {
+        const target = supplierPayables.find((p) => p.id === decodeURIComponent(subPath));
+        if (!target) return jsonResponse({ error: 'Factura por pagar no encontrada.' }, 404);
+        return jsonResponse(enrichE2EPayable(target));
+      }
     }
 
     // Copiloto Gerencial Sarin IA

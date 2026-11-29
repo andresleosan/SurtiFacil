@@ -203,7 +203,8 @@ export type DataEntity =
   | 'cash-shifts'
   | 'shrinkage'
   | 'loyalty'
-  | 'kardex';
+  | 'kardex'
+  | 'supplier-payables';
 
 const eventBus = new EventTarget();
 

@@ -1,6 +1,7 @@
 import { apiClient, emitDataChange, getActiveNegocioId, hasAuthSession } from './apiClient';
 import { getLocalSales } from './mockData';
 import { getMockShiftCashExpenses } from './cashExpenseService';
+import { getMockShiftSupplierCashPayments } from './supplierPayablesService';
 import {
   calculateExpectedDrawerCashCents,
   validateCashWithdrawalInput,
@@ -126,6 +127,7 @@ function buildMockActiveShiftResponse(): ActiveCashShiftResponse {
 
   const shiftExpenses = getMockShiftCashExpenses(openedAt);
   const shiftWithdrawals = getMockShiftCashWithdrawals(openedAt, activeShift?.id || null);
+  const shiftSupplierPayments = getMockShiftSupplierCashPayments(openedAt);
 
   const expectedCashCents = calculateExpectedDrawerCashCents({
     initial_cash_cents: initialCashCents,
@@ -133,6 +135,7 @@ function buildMockActiveShiftResponse(): ActiveCashShiftResponse {
     credit_payments_cash_cents: 0,
     expenses_cash_cents: shiftExpenses.total_cents,
     withdrawals_cash_cents: shiftWithdrawals.total_cents,
+    supplier_payments_cash_cents: shiftSupplierPayments.total_cents,
   });
 
   const summary: CashShiftSummary = {
@@ -146,6 +149,8 @@ function buildMockActiveShiftResponse(): ActiveCashShiftResponse {
     expenses_cash_count: shiftExpenses.count,
     withdrawals_cash_cents: shiftWithdrawals.total_cents,
     withdrawals_cash_count: shiftWithdrawals.count,
+    supplier_payments_cash_cents: shiftSupplierPayments.total_cents,
+    supplier_payments_cash_count: shiftSupplierPayments.count,
     expected_cash_cents: expectedCashCents,
     other_sales: Object.entries(otherMethods).map(([payment_method, data]) => ({
       payment_method,

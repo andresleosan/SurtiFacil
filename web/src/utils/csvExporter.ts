@@ -1,5 +1,6 @@
 import { Sale } from '../firebase/db';
 import { CashClosing } from '../types/cashClosing';
+import { SupplierPayable } from '../types/supplierPayables';
 import { isSaleVoided, NetProfitStatement, parsePaymentBreakdown } from './saleAccounting';
 
 /**
@@ -190,5 +191,61 @@ export function exportNetProfitStatementToCSV(
 
   const csvContent = rows.map((row) => row.map(escapeCsvValue).join(',')).join('\n');
   const defaultFilename = `estado-resultados-${statement.period_days}d-${new Date().toISOString().split('T')[0]}.csv`;
+  downloadCSV(csvContent, filename || defaultFilename);
+}
+
+/**
+ * Exporta la cartera de Cuentas por Pagar a Proveedores a CSV compatible con Excel.
+ */
+export function exportSupplierPayablesToCSV(
+  payables: SupplierPayable[],
+  filename?: string
+): void {
+  const headers = [
+    '# Factura',
+    'Proveedor',
+    'Fecha Emisión',
+    'Fecha Vencimiento',
+    'Estado',
+    'Vigencia',
+    'Total (COP)',
+    'Abonado (COP)',
+    'Saldo Pendiente (COP)',
+    'Notas',
+  ];
+
+  const statusLabels: Record<string, string> = {
+    pending: 'Pendiente',
+    partial: 'Abono Parcial',
+    paid: 'Pagada',
+    cancelled: 'Anulada',
+  };
+
+  const dueStateLabels: Record<string, string> = {
+    overdue: 'Vencida',
+    due_today: 'Vence Hoy',
+    due_soon: 'Vence Pronto',
+    upcoming: 'Al Día',
+    paid: 'Saldada',
+    cancelled: 'Anulada',
+  };
+
+  const rows = payables.map((p) => [
+    p.invoice_number,
+    p.supplier_name,
+    p.issue_date,
+    p.due_date,
+    statusLabels[p.status] || p.status,
+    dueStateLabels[p.due_state || 'upcoming'] || p.due_state || 'Al Día',
+    String(Math.round((p.total_cents || 0) / 100)),
+    String(Math.round((p.paid_cents || 0) / 100)),
+    String(Math.round((p.balance_cents || 0) / 100)),
+    p.notes || '',
+  ]);
+
+  const csvContent = [headers, ...rows]
+    .map((row) => row.map(escapeCsvValue).join(','))
+    .join('\n');
+  const defaultFilename = `cuentas-por-pagar-${new Date().toISOString().split('T')[0]}.csv`;
   downloadCSV(csvContent, filename || defaultFilename);
 }

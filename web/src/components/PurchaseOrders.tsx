@@ -249,10 +249,19 @@ const PurchaseOrders = () => {
       <PageHeader
         title="Órdenes de Compra"
         actions={
-          <button type="button" onClick={() => setShowCreateModal(true)} className="btn-primary">
-            <Icon name="plus" size={18} />
-            Nueva Orden
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('navigate', { detail: 'payables' }))}
+              className="btn-secondary min-h-[44px]"
+            >
+              💳 Cuentas por Pagar
+            </button>
+            <button type="button" onClick={() => setShowCreateModal(true)} className="btn-primary min-h-[44px]">
+              <Icon name="plus" size={18} />
+              Nueva Orden
+            </button>
+          </div>
         }
       />
 

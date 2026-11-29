@@ -86,6 +86,7 @@ export interface CashClosing {
   total_sales_count: number;
   expenses_cash_cents?: number;
   withdrawals_cash_cents?: number;
+  supplier_payments_cash_cents?: number;
   shift_id?: string | null;
   shift_number?: number | null;
   shift_label?: string | null;
@@ -105,6 +106,8 @@ export interface CashShiftSummary {
   expenses_cash_count?: number;
   withdrawals_cash_cents?: number;
   withdrawals_cash_count?: number;
+  supplier_payments_cash_cents?: number;
+  supplier_payments_cash_count?: number;
   expected_cash_cents: number;
   other_sales: Array<{ payment_method: string; count: number; total_cents: number }>;
   active_shift?: CashShift | null;
