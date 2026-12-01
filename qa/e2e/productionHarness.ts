@@ -42,6 +42,11 @@ import {
   validateAssignDeliveryInput,
   validateDeliveryDriverInput,
 } from '../../web/functions/_lib/deliveryAccounting';
+import {
+  MAX_CATALOG_IMPORT_ROWS,
+  validateAndPlanCatalogImport,
+  type CatalogBulkImportPayload,
+} from '../../web/functions/_lib/catalogImport';
 
 export function createFakeFirebaseJwt(uid: string, email: string): string {
   const toBase64Url = (obj: Record<string, unknown>) =>
@@ -846,6 +851,134 @@ export async function setupProductionE2EHarness(page: Page) {
     // Productos CRUD y Kardex
     if (pathname === '/products' && method === 'GET') {
       return jsonResponse(products);
+    }
+    if (pathname === '/products/bulk-import' && method === 'POST') {
+      if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return errorResponse('Solo administradores o gerentes pueden importar o actualizar el catálogo en lote.', 403);
+      }
+      const payload = body as CatalogBulkImportPayload;
+      if (!Array.isArray(payload?.items) || payload.items.length === 0 || payload.items.length > MAX_CATALOG_IMPORT_ROWS) {
+        return errorResponse('Lote de productos inválido.', 400);
+      }
+      const plan = validateAndPlanCatalogImport(payload.items, products as any[], {
+        updateMode: payload.update_mode || 'upsert',
+        stockMode: payload.stock_mode || 'keep_existing',
+        priceAdjustmentPercent: payload.price_adjustment_percent || 0,
+      });
+      const rowErrors = plan.rows
+        .filter((r) => r.action === 'error')
+        .map((r) => ({ rowNumber: r.rowNumber, name: r.rawName || `Fila ${r.rowNumber}`, errors: r.errors }));
+      if (payload.skip_invalid === false && rowErrors.length > 0) {
+        return jsonResponse({ error: 'Errores en el lote', details: rowErrors }, 400);
+      }
+      if (plan.summary.actionableCount === 0 && rowErrors.length > 0) {
+        return jsonResponse({ error: 'No hay filas válidas para importar.', details: rowErrors }, 400);
+      }
+
+      const createdIds: string[] = [];
+      const updatedIds: string[] = [];
+      let priceChangesCount = 0;
+      let kardexEntriesCount = 0;
+
+      for (let idx = 0; idx < plan.rows.length; idx++) {
+        const row = plan.rows[idx];
+        if ((row.action !== 'create' && row.action !== 'update') || !row.normalized) continue;
+        const item = row.normalized;
+        if (row.action === 'create') {
+          const created = {
+            id: `prod-bulk-${Date.now()}-${idx}`,
+            negocio_id: 'surtifacil',
+            name: item.name,
+            price_cents: item.price_cents,
+            last_cost_cents: item.last_cost_cents ?? Math.round(item.price_cents * 0.7),
+            stock: item.stock,
+            min_stock: item.min_stock,
+            unit: item.unit,
+            category: item.category,
+            image_url: item.image_url,
+            barcode: item.barcode,
+            visible_kiosco: item.visible_kiosco ? 1 : 0,
+            visible_tienda: item.visible_tienda ? 1 : 0,
+            en_oferta: item.en_oferta ? 1 : 0,
+            precio_oferta_cents: item.precio_oferta_cents,
+            allow_fractional: item.allow_fractional ? 1 : 0,
+            expiration_date: item.expiration_date,
+            wholesale_tiers: [],
+            wholesale_tiers_json: '[]',
+          };
+          products.push(created);
+          createdIds.push(created.id);
+          if (item.stock > 0) {
+            kardexEntriesCount++;
+            pushKardexEntry({
+              product: created,
+              movement_type: 'initial',
+              quantity_delta: item.stock,
+              stock_before: 0,
+              stock_after: item.stock,
+              total_value_cents: computeLineSubtotalCents(created.last_cost_cents ?? created.price_cents, item.stock),
+              notes: payload.reason || 'Importación masiva',
+              actor_uid: actor.id,
+              actor_name: actor.displayName,
+            });
+          }
+        } else if (row.action === 'update' && row.existingProductId) {
+          const prodIdx = products.findIndex((p) => p.id === row.existingProductId);
+          if (prodIdx < 0) continue;
+          const prev = products[prodIdx];
+          if (item.price_cents !== prev.price_cents) priceChangesCount++;
+          const prevStock = roundQuantity(Number(prev.stock || 0), true);
+          products[prodIdx] = {
+            ...prev,
+            name: item.name,
+            price_cents: item.price_cents,
+            stock: item.stock,
+            min_stock: item.min_stock,
+            unit: item.unit,
+            category: item.category,
+            image_url: item.image_url ?? prev.image_url,
+            barcode: item.barcode ?? prev.barcode,
+            visible_kiosco: item.visible_kiosco ? 1 : 0,
+            visible_tienda: item.visible_tienda ? 1 : 0,
+            en_oferta: item.en_oferta ? 1 : 0,
+            precio_oferta_cents: item.precio_oferta_cents,
+            allow_fractional: item.allow_fractional ? 1 : 0,
+            last_cost_cents: item.last_cost_cents ?? prev.last_cost_cents,
+            expiration_date: item.expiration_date,
+          };
+          updatedIds.push(prev.id);
+          const delta = roundQuantity(item.stock - prevStock, true);
+          if (Math.abs(delta) >= 1e-6) {
+            kardexEntriesCount++;
+            pushKardexEntry({
+              product: products[prodIdx],
+              movement_type: 'adjustment',
+              quantity_delta: delta,
+              stock_before: prevStock,
+              stock_after: item.stock,
+              total_value_cents: computeLineSubtotalCents(
+                products[prodIdx].last_cost_cents ?? products[prodIdx].price_cents,
+                Math.abs(delta),
+              ),
+              notes: payload.reason || 'Actualización masiva',
+              actor_uid: actor.id,
+              actor_name: actor.displayName,
+            });
+          }
+        }
+      }
+
+      return jsonResponse({
+        created_count: createdIds.length,
+        updated_count: updatedIds.length,
+        skipped_count: plan.summary.skipCount,
+        error_count: rowErrors.length,
+        price_changes_count: priceChangesCount,
+        kardex_entries_count: kardexEntriesCount,
+        created_ids: createdIds,
+        updated_ids: updatedIds,
+        errors: rowErrors,
+      });
     }
     if (pathname === '/products' && method === 'POST') {
       const tiers = parseWholesaleTiers(body.wholesale_tiers ?? body.wholesale_tiers_json);

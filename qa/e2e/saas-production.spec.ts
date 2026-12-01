@@ -1113,4 +1113,59 @@ test.describe('Suite E2E de Certificación de Producción — SurtiFácil SaaS',
     await expect(page.getByRole('heading', { name: 'Gestión de Domicilios', level: 2 })).toBeVisible();
     await expect(page.getByRole('button', { name: /Nuevo Repartidor/i })).toHaveCount(0);
   });
+
+  test('17. Importación Masiva CSV/Excel, Actualización de Precios en Lote y Asistente de Canasta Colombiana + RBAC Cajero', async ({
+    page,
+  }) => {
+    await setupProductionE2EHarness(page);
+    await loginAsStaffAdmin(page);
+
+    // 1. Abrir Inventario y cargar un kit desde el Asistente Rápido de Canasta Colombiana
+    await page.goto('/#/inventory');
+    await expect(page.getByRole('heading', { name: 'Inventario y Catálogo', level: 2 })).toBeVisible();
+
+    await page.getByRole('button', { name: /Canasta Rápida/i }).first().click();
+    const basketDialog = page.getByRole('dialog', { name: /Canasta Familiar Colombiana/i });
+    await expect(basketDialog).toBeVisible();
+
+    await basketDialog.getByRole('button', { name: /Desayuno Paisa y Lácteos/i }).click();
+    await basketDialog.getByRole('button', { name: /Cargar \d+ productos a mi catálogo/i }).click();
+    await expect(basketDialog.getByText(/Tu catálogo está listo para vender/i)).toBeVisible();
+    await basketDialog.getByRole('button', { name: /Ver en Inventario/i }).click();
+
+    await expect(page.getByText('Chocolate Corona 500g').first()).toBeVisible();
+
+    // 2. Abrir Importación Masiva CSV/Excel: actualizar precio de producto existente + crear producto a granel + validar fila inválida
+    await page.getByRole('button', { name: /Importar CSV \/ Precios/i }).first().click();
+    const importDialog = page.getByRole('dialog', { name: /Importar Catálogo y Actualizar Precios/i });
+    await expect(importDialog).toBeVisible();
+
+    const csvPayload = [
+      'Nombre;Categoria;Precio (COP);Costo (COP);Stock;Unidad;Codigo de Barras;Granel',
+      'Leche Entera Colanta 1L;Lácteos y Huevos;4600;3300;40;litro;7702129001100;NO',
+      'Yuca Fresca Llanera;Frutas y Verduras;2400;1500;15.5;kilo;;SI',
+      'Producto Error Sin Precio;Granos y Despensa;0;1000;5;unidad;;NO',
+    ].join('\n');
+
+    await importDialog.getByLabel(/Pega aquí tu tabla desde Excel/i).fill(csvPayload);
+    await expect(importDialog.getByText('Total: 3')).toBeVisible();
+    await expect(importDialog.getByText('Nuevos: 1')).toBeVisible();
+    await expect(importDialog.getByText('Actualizaciones: 1')).toBeVisible();
+    await expect(importDialog.getByText('Errores: 1')).toBeVisible();
+
+    await importDialog.getByRole('button', { name: /Importar 2 producto\(s\)/i }).click();
+    await expect(importDialog.getByText(/Lote procesado con éxito/i)).toBeVisible();
+    await importDialog.getByRole('button', { name: /Listo, volver al catálogo/i }).click();
+
+    await expect(page.getByText('Yuca Fresca Llanera').first()).toBeVisible();
+
+    // 3. Verificar bloqueo RBAC de Cajero en #/inventory (sin botones de importación masiva ni canasta rápida)
+    await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    await page.getByRole('button', { name: /Entrar como Cajero/i }).click();
+    await expect(page).toHaveURL(/#\/create-sale/);
+    await page.goto('/#/inventory');
+    await expect(page.getByRole('heading', { name: 'Inventario y Catálogo', level: 2 })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Canasta Rápida/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Importar CSV \/ Precios/i })).toHaveCount(0);
+  });
 });

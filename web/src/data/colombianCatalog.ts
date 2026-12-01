@@ -10,6 +10,9 @@ export interface PresetColombianProduct {
   image_url: string;
   en_oferta?: boolean;
   precio_oferta_cents?: number | null;
+  default_stock?: number;
+  min_stock?: number;
+  allow_fractional?: boolean;
   description: string;
 }
 
@@ -305,7 +308,177 @@ export const COLOMBIAN_PRODUCT_CATALOG: PresetColombianProduct[] = [
     en_oferta: false,
     description: 'Paquete de 3 tacos de galletas de sal doradas y crocantes con sal marina.',
   },
+  {
+    id: 'prod-papa-capira-1kg',
+    name: 'Papa Capira Lavada 1kg',
+    brand: 'Fruver Campesino',
+    category: 'Frutas y Verduras',
+    price_cents: 320000,
+    last_cost_cents: 210000,
+    unit: 'kilo',
+    barcode: '7702010006019',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 25,
+    min_stock: 5,
+    allow_fractional: true,
+    description: 'Papa capira fresca y lavada del oriente antioqueño, venta por kilo o granel.',
+  },
+  {
+    id: 'prod-tomate-chonto-1lb',
+    name: 'Tomate Chonto Maduro 1 Libra',
+    brand: 'Fruver Campesino',
+    category: 'Frutas y Verduras',
+    price_cents: 240000,
+    last_cost_cents: 155000,
+    unit: 'libra',
+    barcode: '7702010006026',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 20,
+    min_stock: 5,
+    allow_fractional: true,
+    description: 'Tomate chonto rojo maduro para hogao y ensaladas de la casa.',
+  },
+  {
+    id: 'prod-platano-maduro-unidad',
+    name: 'Plátano Maduro Unidad',
+    brand: 'Fruver Campesino',
+    category: 'Frutas y Verduras',
+    price_cents: 180000,
+    last_cost_cents: 110000,
+    unit: 'unidad',
+    barcode: '7702010006033',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 24,
+    min_stock: 6,
+    allow_fractional: false,
+    description: 'Plátano hartón maduro dulce, ideal para tajadas y sancocho.',
+  },
+  {
+    id: 'prod-papel-familia-x4',
+    name: 'Papel Higiénico Familia Triple Hoja x4',
+    brand: 'Familia',
+    category: 'Cuidado Personal',
+    price_cents: 820000,
+    last_cost_cents: 610000,
+    unit: 'paquete',
+    barcode: '7702026004012',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 15,
+    min_stock: 4,
+    allow_fractional: false,
+    description: 'Paca familiar de 4 rollos suaves de papel higiénico triple hoja.',
+  },
+  {
+    id: 'prod-crema-colgate-75ml',
+    name: 'Crema Dental Colgate Triple Acción 75ml',
+    brand: 'Colgate',
+    category: 'Cuidado Personal',
+    price_cents: 690000,
+    last_cost_cents: 510000,
+    unit: 'unidad',
+    barcode: '7702010007504',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 12,
+    min_stock: 3,
+    allow_fractional: false,
+    description: 'Crema dental con flúor para protección diaria de toda la familia.',
+  },
+  {
+    id: 'prod-detergente-fab-1kg',
+    name: 'Detergente en Polvo Fab Limón 1kg',
+    brand: 'Fab',
+    category: 'Aseo y Hogar',
+    price_cents: 940000,
+    last_cost_cents: 710000,
+    unit: 'unidad',
+    barcode: '7702006001005',
+    image_url: '/images/products/default-product.svg',
+    en_oferta: false,
+    default_stock: 14,
+    min_stock: 4,
+    allow_fractional: false,
+    description: 'Detergente en polvo con aroma cítrico de alto rendimiento.',
+  },
 ];
+
+export interface ColombianBasketBundle {
+  id: 'completa' | 'desayuno' | 'despensa_aseo' | 'fruver_granel';
+  name: string;
+  emoji: string;
+  description: string;
+  categories: string[];
+}
+
+export const COLOMBIAN_BASKET_BUNDLES: ColombianBasketBundle[] = [
+  {
+    id: 'completa',
+    name: 'Canasta Completa',
+    emoji: '🇨🇴',
+    description: 'Los 28 básicos de mayor rotación en tiendas de barrio en Medellín',
+    categories: [],
+  },
+  {
+    id: 'desayuno',
+    name: 'Desayuno Paisa y Lácteos',
+    emoji: '🥚',
+    description: 'Leche, huevos, quesito, arepas, chocolate y café de la mañana',
+    categories: ['Lácteos y Huevos', 'Panadería y Arepa', 'Despensa y Café'],
+  },
+  {
+    id: 'despensa_aseo',
+    name: 'Granos, Despensa y Aseo',
+    emoji: '🍚',
+    description: 'Arroz, fríjol, aceite, jabón Rey, detergente y cuidado personal',
+    categories: ['Granos y Abarrotes', 'Aseo y Hogar', 'Cuidado Personal'],
+  },
+  {
+    id: 'fruver_granel',
+    name: 'Fruver y Granel',
+    emoji: '🥑',
+    description: 'Papa, tomate, plátano, aguacate y víveres listos para vender al peso',
+    categories: ['Frutas y Verduras', 'Carnes y Salsas', 'Bebidas y Licores', 'Snacks y Dulces'],
+  },
+];
+
+const BASKET_CATEGORY_EMOJIS: Record<string, string> = {
+  'Lácteos y Huevos': '🥚',
+  'Granos y Abarrotes': '🍚',
+  'Despensa y Café': '☕',
+  'Panadería y Arepa': '🥖',
+  'Bebidas y Licores': '🥤',
+  'Aseo y Hogar': '🧼',
+  'Snacks y Dulces': '🍟',
+  'Frutas y Verduras': '🥑',
+  'Carnes y Salsas': '🥩',
+  'Cuidado Personal': '🧻',
+};
+
+export interface ColombianBasketCategoryGroup {
+  category: string;
+  emoji: string;
+  count: number;
+  items: PresetColombianProduct[];
+}
+
+export function getColombianBasketCategories(): ColombianBasketCategoryGroup[] {
+  const groups = new Map<string, PresetColombianProduct[]>();
+  for (const item of COLOMBIAN_PRODUCT_CATALOG) {
+    const existing = groups.get(item.category) || [];
+    existing.push(item);
+    groups.set(item.category, existing);
+  }
+  return Array.from(groups.entries()).map(([category, items]) => ({
+    category,
+    emoji: BASKET_CATEGORY_EMOJIS[category] || '📦',
+    count: items.length,
+    items,
+  }));
+}
 
 export const DEFAULT_PRODUCT_IMAGE = '/images/products/default-product.svg';
 

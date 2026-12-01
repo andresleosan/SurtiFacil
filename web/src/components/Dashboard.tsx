@@ -3,6 +3,7 @@ import { getSalesSince, getSalesTotals } from '../services/saleService';
 import { getSupplierPayablesSummary } from '../services/supplierPayablesService';
 import { getDeliveryBoard } from '../services/deliveryService';
 import { useHasRole } from '../auth/CurrentUserContext';
+import { useProducts } from '../hooks/useProducts';
 import { SupplierPayablesSummary } from '../types/supplierPayables';
 import type { DeliveryBoardSummary } from '../types/delivery';
 import { formatCentsCOP } from '../utils/currency';
@@ -12,6 +13,8 @@ import SarinBusinessCopilot from './SarinBusinessCopilot';
 import CashClosingModal from './CashClosingModal';
 import CashShiftModal from './CashShiftModal';
 import PettyCashModal from './PettyCashModal';
+import { CatalogBulkImportModal } from './CatalogBulkImportModal';
+import { ColombianBasketWizardModal } from './ColombianBasketWizardModal';
 import { Icon } from './ui/Icon';
 import { PageHeader } from './ui/PageHeader';
 import { isSaleVoided } from '../utils/saleAccounting';
@@ -38,6 +41,7 @@ function saleDate(value: any): Date {
 
 const Dashboard = () => {
   const canManagePayables = useHasRole(['admin', 'manager']);
+  const { products, loading: productsLoading } = useProducts();
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY_METRICS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +49,8 @@ const Dashboard = () => {
   const [closingModalOpen, setClosingModalOpen] = useState(false);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [pettyCashModalOpen, setPettyCashModalOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [basketWizardOpen, setBasketWizardOpen] = useState(false);
   const [payableSummary, setPayableSummary] = useState<SupplierPayablesSummary | null>(null);
   const [deliverySummary, setDeliverySummary] = useState<DeliveryBoardSummary | null>(null);
 
@@ -291,6 +297,37 @@ const Dashboard = () => {
 
       <StockAlerts />
 
+      {canManagePayables && !productsLoading && products.length <= 6 && (
+        <div className="card border-emerald-200 bg-gradient-to-r from-emerald-50 to-blue-50 p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-bold text-slate-900">
+                🚀 Completa tu Catálogo Inicial ({products.length} producto{products.length === 1 ? '' : 's'})
+              </h3>
+              <p className="text-xs text-slate-600">
+                Carga los productos básicos de la Canasta Colombiana o importa tu lista de precios desde Excel/CSV.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBasketWizardOpen(true)}
+                className="btn-primary min-h-[44px] px-3 text-xs font-bold"
+              >
+                🇨🇴 Cargar Canasta Colombiana
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkImportOpen(true)}
+                className="btn-secondary min-h-[44px] bg-white px-3 text-xs font-semibold"
+              >
+                📥 Importar Excel / CSV
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Asesor Sarin Copiloto */}
       <SarinBusinessCopilot isOpen={copilotOpen} onClose={() => setCopilotOpen(false)} />
 
@@ -312,6 +349,18 @@ const Dashboard = () => {
       <PettyCashModal
         isOpen={pettyCashModalOpen}
         onClose={() => setPettyCashModalOpen(false)}
+      />
+
+      {/* Modales de Onboarding e Importación Masiva de Catálogo */}
+      <CatalogBulkImportModal
+        isOpen={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        existingProducts={products}
+      />
+      <ColombianBasketWizardModal
+        isOpen={basketWizardOpen}
+        onClose={() => setBasketWizardOpen(false)}
+        existingProducts={products}
       />
     </section>
   );

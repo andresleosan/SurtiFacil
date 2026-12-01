@@ -1,7 +1,8 @@
-import { Sale } from '../firebase/db';
+import { Product, Sale } from '../firebase/db';
 import { CashClosing } from '../types/cashClosing';
 import { SupplierPayable } from '../types/supplierPayables';
 import { DeliverySettlement } from '../types/delivery';
+import { formatQuantityNumber } from './bulkWeight';
 import { isSaleVoided, NetProfitStatement, parsePaymentBreakdown } from './saleAccounting';
 
 /**
@@ -311,5 +312,78 @@ export function exportDeliverySettlementsToCSV(
     .map((row) => row.map(escapeCsvValue).join(','))
     .join('\n');
   const defaultFilename = `liquidaciones-domicilios-${new Date().toISOString().split('T')[0]}.csv`;
+  downloadCSV(csvContent, filename || defaultFilename);
+}
+
+export const CATALOG_CSV_EXPORT_HEADERS = [
+  'Nombre',
+  'Categoria',
+  'Precio (COP)',
+  'Costo (COP)',
+  'Stock',
+  'Stock Minimo',
+  'Unidad',
+  'Codigo de Barras',
+  'Granel',
+  'En Oferta',
+  'Precio Oferta (COP)',
+  'Visible Kiosco',
+  'Visible Tienda',
+  'Fecha Vencimiento',
+] as const;
+
+/**
+ * Construye el contenido CSV del catálogo actual en pesos COP enteros listo para editar en Excel.
+ */
+export function buildCatalogCsvContent(products: Product[]): string {
+  const rows = products.map((p) => [
+    p.name,
+    p.category || 'Granos y Despensa',
+    String(Math.round((p.price_cents || 0) / 100)),
+    p.last_cost_cents !== undefined && p.last_cost_cents !== null
+      ? String(Math.round(p.last_cost_cents / 100))
+      : '',
+    formatQuantityNumber(p.stock ?? 0),
+    String(p.min_stock ?? 5),
+    p.unit || 'unidad',
+    p.barcode || '',
+    p.allow_fractional ? 'SI' : 'NO',
+    p.en_oferta ? 'SI' : 'NO',
+    p.precio_oferta_cents ? String(Math.round(p.precio_oferta_cents / 100)) : '',
+    p.visible_kiosco !== false && p.visible_kiosco !== 0 ? 'SI' : 'NO',
+    p.visible_tienda !== false && p.visible_tienda !== 0 ? 'SI' : 'NO',
+    p.expiration_date ? p.expiration_date.slice(0, 10) : '',
+  ]);
+
+  return [Array.from(CATALOG_CSV_EXPORT_HEADERS), ...rows]
+    .map((row) => row.map(escapeCsvValue).join(','))
+    .join('\n');
+}
+
+/**
+ * Exporta el catálogo completo de productos a un archivo CSV compatible con Excel.
+ */
+export function exportCatalogToCSV(products: Product[], filename?: string): void {
+  const csvContent = buildCatalogCsvContent(products);
+  const defaultFilename = `catalogo-surtifacil-${new Date().toISOString().split('T')[0]}.csv`;
+  downloadCSV(csvContent, filename || defaultFilename);
+}
+
+/**
+ * Descarga una plantilla CSV de ejemplo con productos colombianos lista para llenar en Excel.
+ */
+export function downloadCatalogTemplateCSV(filename?: string): void {
+  const sampleRows = [
+    ['Arroz Diana 500g (1 Libra)', 'Granos y Despensa', '2800', '2100', '30', '8', 'libra', '7702001012345', 'NO', 'NO', '', 'SI', 'SI', ''],
+    ['Leche Entera Alquería 1L', 'Lácteos y Huevos', '4500', '3400', '24', '6', 'litro', '7702177001234', 'NO', 'SI', '4200', 'SI', 'SI', ''],
+    ['Papa Capira Lavada 1kg', 'Frutas y Verduras', '3200', '2100', '25', '5', 'kilo', '7702010006019', 'SI', 'NO', '', 'SI', 'SI', ''],
+    ['Jabón Rey Barra 300g', 'Aseo y Hogar', '2900', '1900', '20', '5', 'unidad', '7702008001114', 'NO', 'NO', '', 'SI', 'SI', ''],
+  ];
+
+  const csvContent = [Array.from(CATALOG_CSV_EXPORT_HEADERS), ...sampleRows]
+    .map((row) => row.map(escapeCsvValue).join(','))
+    .join('\n');
+
+  const defaultFilename = `plantilla-catalogo-surtifacil.csv`;
   downloadCSV(csvContent, filename || defaultFilename);
 }

@@ -8,6 +8,11 @@ import {
 } from './offlineSyncService';
 import { parseWholesaleTiers, type WholesaleTier } from '../utils/wholesalePricing';
 import { computeLineSubtotalCents, roundQuantity } from '../utils/bulkWeight';
+import {
+  validateAndPlanCatalogImport,
+  type CatalogBulkImportPayload,
+  type CatalogBulkImportResult,
+} from '../utils/catalogImport';
 import { recordMockKardexEntry } from './kardexService';
 
 function isMockMode(): boolean {
@@ -310,5 +315,157 @@ export async function deleteProduct(productId: string): Promise<void> {
   } catch {
     console.error('Error deleting product.');
     throw new Error('Error al eliminar producto');
+  }
+}
+
+export async function bulkImportProducts(
+  payload: CatalogBulkImportPayload,
+): Promise<CatalogBulkImportResult> {
+  if (isMockMode()) {
+    const plan = validateAndPlanCatalogImport(payload.items, mockProducts, {
+      updateMode: payload.update_mode || 'upsert',
+      stockMode: payload.stock_mode || 'keep_existing',
+      priceAdjustmentPercent: payload.price_adjustment_percent || 0,
+    });
+
+    const errors = plan.rows
+      .filter((row) => row.action === 'error')
+      .map((row) => ({
+        rowNumber: row.rowNumber,
+        name: row.rawName || `Fila ${row.rowNumber}`,
+        errors: row.errors,
+      }));
+
+    if (payload.skip_invalid === false && errors.length > 0) {
+      throw new Error(`Se encontraron ${errors.length} fila(s) con errores de validación.`);
+    }
+    if (plan.summary.actionableCount === 0 && errors.length > 0) {
+      throw new Error('No hay filas válidas para importar.');
+    }
+
+    const createdIds: string[] = [];
+    const updatedIds: string[] = [];
+    let priceChangesCount = 0;
+    let kardexEntriesCount = 0;
+    const reason =
+      payload.reason?.trim() ||
+      (payload.source === 'colombian_basket'
+        ? 'Carga rápida Canasta Colombiana'
+        : 'Importación masiva CSV/Excel');
+
+    for (let i = 0; i < plan.rows.length; i++) {
+      const row = plan.rows[i];
+      if ((row.action !== 'create' && row.action !== 'update') || !row.normalized) continue;
+      const item = row.normalized;
+
+      if (row.action === 'create') {
+        const id = `prod-${Date.now()}-${i}`;
+        createdIds.push(id);
+        mockProducts.push({
+          id,
+          name: item.name,
+          price_cents: item.price_cents,
+          stock: item.stock,
+          min_stock: item.min_stock,
+          unit: item.unit,
+          category: item.category,
+          image_url: item.image_url ?? undefined,
+          barcode: item.barcode ?? undefined,
+          visible_kiosco: item.visible_kiosco,
+          visible_tienda: item.visible_tienda,
+          en_oferta: item.en_oferta,
+          precio_oferta_cents: item.precio_oferta_cents,
+          allow_fractional: item.allow_fractional,
+          last_cost_cents: item.last_cost_cents ?? undefined,
+          expiration_date: item.expiration_date ?? undefined,
+        });
+
+        if (item.stock > 0) {
+          kardexEntriesCount++;
+          const unitCost = item.last_cost_cents ?? Math.round(item.price_cents * 0.7);
+          recordMockKardexEntry({
+            product_id: id,
+            product_name: item.name,
+            unit: item.unit,
+            movement_type: 'initial',
+            quantity_delta: item.stock,
+            stock_before: 0,
+            stock_after: item.stock,
+            unit_cost_cents: unitCost,
+            unit_price_cents: item.price_cents,
+            total_value_cents: computeLineSubtotalCents(unitCost, item.stock),
+            notes: reason,
+          });
+        }
+      } else if (row.action === 'update' && row.existingProductId) {
+        const index = mockProducts.findIndex((p) => p.id === row.existingProductId);
+        if (index < 0) continue;
+        const prev = mockProducts[index];
+        updatedIds.push(prev.id);
+        if (item.price_cents !== prev.price_cents) priceChangesCount++;
+
+        const prevStock = roundQuantity(prev.stock, true);
+        mockProducts[index] = {
+          ...prev,
+          name: item.name,
+          price_cents: item.price_cents,
+          stock: item.stock,
+          min_stock: item.min_stock,
+          unit: item.unit,
+          category: item.category,
+          image_url: item.image_url ?? prev.image_url,
+          barcode: item.barcode ?? prev.barcode,
+          visible_kiosco: item.visible_kiosco,
+          visible_tienda: item.visible_tienda,
+          en_oferta: item.en_oferta,
+          precio_oferta_cents: item.precio_oferta_cents,
+          allow_fractional: item.allow_fractional,
+          last_cost_cents: item.last_cost_cents ?? prev.last_cost_cents,
+          expiration_date: item.expiration_date ?? undefined,
+        };
+
+        const delta = roundQuantity(item.stock - prevStock, true);
+        if (Math.abs(delta) >= 1e-6) {
+          kardexEntriesCount++;
+          const unitCost = item.last_cost_cents ?? prev.last_cost_cents ?? Math.round(item.price_cents * 0.7);
+          recordMockKardexEntry({
+            product_id: prev.id,
+            product_name: item.name,
+            unit: item.unit,
+            movement_type: 'adjustment',
+            quantity_delta: delta,
+            stock_before: prevStock,
+            stock_after: item.stock,
+            unit_cost_cents: unitCost,
+            unit_price_cents: item.price_cents,
+            total_value_cents: computeLineSubtotalCents(unitCost, Math.abs(delta)),
+            notes: reason,
+          });
+        }
+      }
+    }
+
+    emitMock();
+    return {
+      created_count: createdIds.length,
+      updated_count: updatedIds.length,
+      skipped_count: plan.summary.skipCount,
+      error_count: errors.length,
+      price_changes_count: priceChangesCount,
+      kardex_entries_count: kardexEntriesCount,
+      created_ids: createdIds,
+      updated_ids: updatedIds,
+      errors,
+    };
+  }
+
+  try {
+    const result = await apiClient.post<CatalogBulkImportResult>('/products/bulk-import', payload);
+    emitDataChange('products');
+    emitDataChange('kardex');
+    return result;
+  } catch (err) {
+    console.error('Error bulk importing products.');
+    throw err instanceof Error ? err : new Error('Error al importar catálogo en lote');
   }
 }

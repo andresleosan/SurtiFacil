@@ -626,9 +626,23 @@ Para maximizar la eficiencia de tokens y la precisión de razonamiento en cada s
        - **Build de Producción (`npm run build:web`):** `tsc && vite build` completado sin errores en `7.42s` (`780` módulos, PWA precache `75 entries` / `2155.75 KiB`).
        - **Playwright E2E (`npm run test:e2e`):** `58` pruebas activas aprobadas y `0` fallidas en `3.0m` (incluyendo Escenario 16 en [`qa/e2e/saas-production.spec.ts`](../qa/e2e/saas-production.spec.ts) y suites multi-dispositivo; `7` omitidas condicionales de credenciales `QA_USER_EMAIL`).
 
-- [ ] **Tarea 36 — Importación/Actualización Masiva de Catálogo y Precios por Excel/CSV + Asistente de Onboarding Rápido con Canasta Colombiana:**
+- [x] **Tarea 36 — Importación/Actualización Masiva de Catálogo y Precios por Excel/CSV + Asistente de Onboarding Rápido con Canasta Colombiana:**
   - **Nivel Recomendado:** `3.8 Flash (Medium)`
-  - **Objetivo:** Facilitar el arranque de tiendas nuevas y la actualización rápida de precios en lote mediante plantilla CSV/Excel validada con vista previa de cambios y cargador inicial de canasta familiar colombiana por categorías.
+  - **Estado:** ✅ Completada y Desplegada
+  - **Evidencia Técnica de Implementación:**
+    1. **Motor Isomórfico de Importación y Validación ([`catalogImport.ts`](../web/functions/_lib/catalogImport.ts), [`web/src/utils/catalogImport.ts`](../web/src/utils/catalogImport.ts)):**
+       - Parser CSV/TSV tolerante a BOM UTF-8, punto y coma (`;`), coma (`,`), tabulación, comillas RFC 4180, prefijos de inyección de fórmulas (`'`), formatos COP (`$ 4.500`, `18.500`) y alias en español/inglés.
+       - Planificador `validateAndPlanCatalogImport` con cruce por código de barras y nombre normalizado, detección de duplicados en lote, modos `upsert` / `create_only` / `prices_only`, políticas de stock `keep_existing` / `replace` / `add`, ajuste porcentual en lote redondeado a múltiplos de `$50 COP` y validaciones de granel/oferta/vencimiento.
+    2. **Canasta Familiar Colombiana Ampliada y Exportación/Plantilla CSV ([`colombianCatalog.ts`](../web/src/data/colombianCatalog.ts), [`csvExporter.ts`](../web/src/utils/csvExporter.ts)):**
+       - 28 productos colombianos emblemáticos (incluyendo Fruver a granel y Aseo/Cuidado Personal), 4 kits de arranque (`Canasta Completa`, `Desayuno Paisa y Lácteos`, `Granos, Despensa y Aseo`, `Fruver y Granel`) y exportación/plantilla CSV UTF-8 BOM compatible con Excel.
+    3. **Endpoint Serverless Transaccional en D1 y Servicio Frontend ([`web/functions/api/[[route]].ts`](../web/functions/api/[[route]].ts), [`productService.ts`](../web/src/services/productService.ts)):**
+       - Endpoint `POST /api/products/bulk-import` aislado por `negocio_id`, protegido por RBAC (`admin`/`manager`, `403` para `cashier`), ejecución por lotes en `env.DB.batch` y trazabilidad automática en `inventory_kardex`, más soporte en `bulkImportProducts` para API real y modo mock.
+    4. **Modales Táctiles e Integración Responsiva ([`CatalogBulkImportModal.tsx`](../web/src/components/CatalogBulkImportModal.tsx), [`ColombianBasketWizardModal.tsx`](../web/src/components/ColombianBasketWizardModal.tsx), [`Inventory.tsx`](../web/src/components/Inventory.tsx), [`Dashboard.tsx`](../web/src/components/Dashboard.tsx), [`PageHeader.tsx`](../web/src/components/ui/PageHeader.tsx)):**
+       - Vista previa interactiva con diff de precios COP y errores por fila, asistente visual de Canasta Colombiana con precios y stocks editables inline, acceso rápido en Inventario/Dashboard (oculto para `cashier`) y ajuste responsivo de `PageHeader`/tabla para iPad landscape (`tablet-chromium`).
+    5. **100% de Pruebas en Verde tras la Última Edición:**
+       - **Vitest (`npm test`):** `71` archivos de prueba y `536` tests aprobados al 100% en `33.33s` (incluyendo [`web/src/test/catalogImport.test.tsx`](../web/src/test/catalogImport.test.tsx) y pruebas D1 en [`web/src/test/apiFunctions.test.ts`](../web/src/test/apiFunctions.test.ts)).
+       - **Build de Producción (`npm run build:web`):** `tsc && vite build` completado sin errores en `7.18s` (`784` módulos, PWA precache `76 entries` / `2203.18 KiB`).
+       - **Playwright E2E (`npm run test:e2e`):** `59` pruebas activas aprobadas y `0` fallidas en `3.1m` (incluyendo Escenario 17 en [`qa/e2e/saas-production.spec.ts`](../qa/e2e/saas-production.spec.ts) y [`qa/e2e/productionHarness.ts`](../qa/e2e/productionHarness.ts), más suites multi-dispositivo `chromium`, `mobile-chromium` y `tablet-chromium`; `7` omitidas condicionales de credenciales `QA_USER_EMAIL`).
 
 - [ ] **Tarea 37 — Suite E2E Multi-Dispositivo de Certificación Total de Fase 8 y Despliegue en Vivo:**
   - **Nivel Recomendado:** `Argon (High)`

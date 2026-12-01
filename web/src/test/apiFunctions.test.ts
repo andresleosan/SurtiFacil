@@ -976,7 +976,44 @@ class MockD1Database implements D1Database {
           });
         }
 
-        if (q.includes('UPDATE products') && q.includes('expiration_date = ?') && !q.includes('stock = stock')) {
+        if (
+          q.includes('UPDATE products') &&
+          q.includes('last_cost_cents = COALESCE(?, last_cost_cents)') &&
+          q.includes('WHERE id = ? AND negocio_id = ?')
+        ) {
+          const [
+            name, price_cents, stock, min_stock, unit, category, image_url,
+            barcode, visible_kiosco, visible_tienda, en_oferta,
+            precio_oferta_cents, allow_fractional, last_cost_cents, last_cost_source,
+            expiration_date, prodId, negId,
+          ] = boundValues;
+          const prod = db.tables.products.find((p) => p.id === prodId && p.negocio_id === negId);
+          if (prod) {
+            prod.name = name;
+            prod.price_cents = price_cents;
+            prod.stock = stock;
+            prod.min_stock = min_stock;
+            prod.unit = unit;
+            prod.category = category;
+            if (image_url !== null) prod.image_url = image_url;
+            if (barcode !== null) prod.barcode = barcode;
+            prod.visible_kiosco = visible_kiosco;
+            prod.visible_tienda = visible_tienda;
+            prod.en_oferta = en_oferta;
+            prod.precio_oferta_cents = precio_oferta_cents;
+            prod.allow_fractional = allow_fractional;
+            if (last_cost_cents !== null) prod.last_cost_cents = last_cost_cents;
+            if (last_cost_source !== null) prod.last_cost_source = last_cost_source;
+            prod.expiration_date = expiration_date;
+          }
+        }
+
+        if (
+          q.includes('UPDATE products') &&
+          q.includes('expiration_date = ?') &&
+          !q.includes('stock = stock') &&
+          !q.includes('last_cost_cents = COALESCE(?, last_cost_cents)')
+        ) {
           const [
             name, price_cents, stock, min_stock, unit, category, image_url,
             supplier_id, barcode, visible_kiosco, visible_tienda, en_oferta,
@@ -4741,6 +4778,115 @@ describe('Cloudflare Pages Functions API (/api/*)', () => {
         ) as any
       );
       expect(revertClosedRes.status).toBe(409);
+    });
+  });
+
+  describe('POST /api/products/bulk-import (Tarea 36)', () => {
+    const adminAuth = { Authorization: 'Bearer mock:admin-1:admin@surtifacil.com:admin' };
+    const cashierAuth = { Authorization: 'Bearer mock:cashier-1:cajero@surtifacil.com:cashier' };
+
+    it('crea y actualiza productos en lote con Kardex, modo solo precios, aislamiento multi-tenant y RBAC', async () => {
+      const db = new MockD1Database();
+
+      // 1. Cajero recibe 403 al intentar importar catálogo en lote
+      const cashierRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/products/bulk-import',
+          cashierAuth,
+          { items: [{ name: 'Yuca', price_pesos: 2500, stock: 5 }] },
+          db
+        ) as any
+      );
+      expect(cashierRes.status).toBe(403);
+
+      // 2. Admin importa: actualiza Arroz Diana por barcode y crea Yuca Fresca a granel + 1 fila inválida omitida
+      const importRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/products/bulk-import',
+          adminAuth,
+          {
+            update_mode: 'upsert',
+            stock_mode: 'add',
+            source: 'csv',
+            skip_invalid: true,
+            items: [
+              {
+                name: 'Arroz Diana 1kg',
+                barcode: '7701234567890',
+                price_pesos: 4900,
+                cost_pesos: 3700,
+                stock: 5,
+                unit: 'libra',
+              },
+              {
+                name: 'Yuca Fresca Llanera',
+                category: 'Frutas y Verduras',
+                price_pesos: 2400,
+                cost_pesos: 1500,
+                stock: 12.5,
+                unit: 'kilo',
+                allow_fractional: true,
+              },
+              {
+                name: 'Fila Inválida Sin Precio',
+                price_pesos: 0,
+                stock: 4,
+              },
+            ],
+          },
+          db
+        ) as any
+      );
+
+      expect(importRes.status).toBe(200);
+      const importData = await importRes.json();
+      expect(importData.created_count).toBe(1);
+      expect(importData.updated_count).toBe(1);
+      expect(importData.error_count).toBe(1);
+      expect(importData.price_changes_count).toBe(1);
+      expect(importData.kardex_entries_count).toBe(2);
+
+      const arroz = db.tables.products.find((p) => p.id === 'p-1');
+      expect(arroz?.price_cents).toBe(490000);
+      expect(arroz?.stock).toBe(25);
+
+      const yuca = db.tables.products.find((p) => p.name === 'Yuca Fresca Llanera' && p.negocio_id === 'surtifacil');
+      expect(yuca).toBeDefined();
+      expect(yuca?.stock).toBe(12.5);
+      expect(yuca?.allow_fractional).toBe(1);
+
+      // Producto de otra tienda permanece intacto
+      const otherProd = db.tables.products.find((p) => p.id === 'p-other-store');
+      expect(otherProd?.price_cents).toBe(999900);
+
+      // Kardex registró 1 alta inicial y 1 ajuste
+      expect(db.tables.inventory_kardex).toHaveLength(2);
+
+      // 3. Modo solo precios conserva stock actual y aplica ajuste +10%
+      const pricesOnlyRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/products/bulk-import',
+          adminAuth,
+          {
+            update_mode: 'prices_only',
+            price_adjustment_percent: 10,
+            items: [
+              { name: 'Arroz Diana 1kg', price_pesos: 5000, stock: 999 },
+              { name: 'No Existe', price_pesos: 1000, stock: 5 },
+            ],
+          },
+          db
+        ) as any
+      );
+      expect(pricesOnlyRes.status).toBe(200);
+      const pricesOnlyData = await pricesOnlyRes.json();
+      expect(pricesOnlyData.updated_count).toBe(1);
+      expect(pricesOnlyData.skipped_count).toBe(1);
+      expect(arroz?.price_cents).toBe(550000);
+      expect(arroz?.stock).toBe(25);
     });
   });
 });

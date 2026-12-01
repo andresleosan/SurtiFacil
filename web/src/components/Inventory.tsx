@@ -16,6 +16,8 @@ import AddProductModal from './AddProductModal';
 import BarcodeScanner from './BarcodeScanner';
 import { ShrinkageModal } from './ShrinkageModal';
 import { ProductKardexModal } from './ProductKardexModal';
+import { CatalogBulkImportModal } from './CatalogBulkImportModal';
+import { ColombianBasketWizardModal } from './ColombianBasketWizardModal';
 import { Icon } from './ui/Icon';
 import { Modal } from './ui/Modal';
 import { PageHeader } from './ui/PageHeader';
@@ -258,6 +260,8 @@ const Inventory = () => {
 
   // Modales y edición
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [showBasketWizard, setShowBasketWizard] = useState(false);
   const [showShrinkageModal, setShowShrinkageModal] = useState(false);
   const [shrinkageProductId, setShrinkageProductId] = useState<string | undefined>(undefined);
   const [kardexProduct, setKardexProduct] = useState<Product | null>(null);
@@ -662,6 +666,24 @@ const Inventory = () => {
             {canEdit && (
               <button
                 type="button"
+                onClick={() => setShowBasketWizard(true)}
+                className="btn-secondary min-h-[44px] border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+              >
+                🇨🇴 Canasta Rápida
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => setShowBulkImportModal(true)}
+                className="btn-secondary min-h-[44px] border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100"
+              >
+                📥 Importar CSV / Precios
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
                 onClick={() => openShrinkage()}
                 className="btn-secondary border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
               >
@@ -681,6 +703,35 @@ const Inventory = () => {
           </div>
         }
       />
+
+      {canEdit && !loading && products.length <= 3 && (
+        <div className="flex flex-col justify-between gap-3 rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50 to-emerald-50 px-4 py-3 text-sm sm:flex-row sm:items-center">
+          <div>
+            <p className="font-bold text-slate-900">
+              🚀 Arma o actualiza tu catálogo en menos de 1 minuto
+            </p>
+            <p className="text-xs text-slate-600">
+              Carga la Canasta Familiar Colombiana con precios sugeridos o sube tu Excel/CSV para crear productos y actualizar precios en lote.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowBasketWizard(true)}
+              className="btn-primary min-h-[44px] px-3 text-xs font-bold"
+            >
+              🇨🇴 Cargar Canasta Colombiana
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkImportModal(true)}
+              className="btn-secondary min-h-[44px] bg-white px-3 text-xs font-semibold"
+            >
+              📥 Importar Excel / CSV
+            </button>
+          </div>
+        </div>
+      )}
 
       {expiringAlerts.length > 0 && (
         <div className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm sm:flex-row sm:items-center">
@@ -912,25 +963,25 @@ const Inventory = () => {
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-sf-primary text-white">
                   <tr>
-                    <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-left text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Nombre
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-left text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Categoría
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-left text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Presentación
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="hidden px-2.5 py-3 text-left text-xs font-semibold uppercase tracking-wide xl:table-cell xl:px-4">
                       Código
                     </th>
-                    <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-right text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Precio
                     </th>
-                    <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-right text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Stock
                     </th>
-                    <th scope="col" className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wide">
+                    <th scope="col" className="px-2.5 py-3 text-center text-xs font-semibold uppercase tracking-wide xl:px-4">
                       Acciones
                     </th>
                   </tr>
@@ -942,8 +993,8 @@ const Inventory = () => {
                     const primaryWholesale = getPrimaryWholesaleTier(product);
                     return (
                       <tr key={product.id} className="transition hover:bg-sf-light">
-                        <td className="px-4 py-3 text-sm font-medium text-sf-text">
-                          <div className="flex items-center gap-3">
+                        <td className="px-2.5 py-3 text-sm font-medium text-sf-text xl:px-4">
+                          <div className="flex items-center gap-2.5 xl:gap-3">
                             <ProductImage
                               src={product.image_url}
                               alt={product.name}
@@ -956,7 +1007,7 @@ const Inventory = () => {
                               loading="lazy"
                             />
                             <div className="min-w-0">
-                              <span className="block truncate max-w-[220px]" title={product.name}>
+                              <span className="block truncate max-w-[160px] xl:max-w-[220px]" title={product.name}>
                                 {product.name}
                               </span>
                               {(expBadge || primaryWholesale || Boolean(product.allow_fractional)) && (
@@ -981,21 +1032,21 @@ const Inventory = () => {
                             </div>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-sm">
+                        <td className="px-2.5 py-3 text-sm xl:px-4">
                           <span className="chip bg-sf-cyan/10 text-sf-cyan">{product.category || 'Sin categoría'}</span>
                         </td>
-                        <td className="px-4 py-3 text-sm text-gray-600 capitalize">{product.unit || 'unidad'}</td>
-                        <td className="px-4 py-3 font-mono text-sm text-gray-700">{product.barcode ?? '-'}</td>
-                        <td className="px-4 py-3 text-right text-sm font-medium text-sf-primary">
+                        <td className="px-2.5 py-3 text-sm text-gray-600 capitalize xl:px-4">{product.unit || 'unidad'}</td>
+                        <td className="hidden px-2.5 py-3 font-mono text-sm text-gray-700 xl:table-cell xl:px-4">{product.barcode ?? '-'}</td>
+                        <td className="px-2.5 py-3 text-right text-sm font-medium text-sf-primary xl:px-4">
                           {formatPrice(product.price_cents)}
                         </td>
-                        <td className="px-4 py-3 text-right text-sm">
-                          <div className="flex items-center justify-end gap-2">
+                        <td className="px-2.5 py-3 text-right text-sm xl:px-4">
+                          <div className="flex items-center justify-end gap-1.5 xl:gap-2">
                             <span className={`font-medium ${tone.text}`}>{formatQuantityNumber(product.stock)}</span>
                             {tone.label && <span className={`chip ${tone.chip}`}>{tone.label}</span>}
                           </div>
                         </td>
-                        <td className="px-4 py-2 text-center">
+                        <td className="px-2 py-2 text-center xl:px-4">
                           <div className="flex justify-center gap-1">
                             <button
                               type="button"
@@ -1967,6 +2018,18 @@ const Inventory = () => {
           </div>
         </div>
       </Modal>
+
+      <CatalogBulkImportModal
+        isOpen={showBulkImportModal}
+        onClose={() => setShowBulkImportModal(false)}
+        existingProducts={products}
+      />
+
+      <ColombianBasketWizardModal
+        isOpen={showBasketWizard}
+        onClose={() => setShowBasketWizard(false)}
+        existingProducts={products}
+      />
 
       {confirmDialog}
     </section>

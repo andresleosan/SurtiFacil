@@ -25,6 +25,12 @@ import {
   type KardexMovementType,
 } from '../_lib/bulkWeight';
 import {
+  MAX_CATALOG_IMPORT_ROWS,
+  validateAndPlanCatalogImport,
+  type CatalogBulkImportPayload,
+  type CatalogImportExistingProduct,
+} from '../_lib/catalogImport';
+import {
   calculateNetProfitStatement,
   extractSalePaymentBuckets,
   parsePaymentBreakdown,
@@ -2086,6 +2092,251 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
         const result = await env.DB.prepare(query).bind(...params).all();
         return jsonResponse((result.results || []).map((row: any) => enrichProductRow(row)));
+      }
+
+      // POST /api/products/bulk-import (Importación masiva CSV/Excel y Canasta Colombiana)
+      if (method === 'POST' && path === '/products/bulk-import') {
+        if (auth.user.role !== 'admin' && auth.user.role !== 'manager') {
+          return errorResponse(
+            'Solo administradores o gerentes pueden importar o actualizar el catálogo en lote.',
+            403
+          );
+        }
+
+        const body = (await request.json()) as CatalogBulkImportPayload;
+        if (!Array.isArray(body?.items) || body.items.length === 0) {
+          return errorResponse('Debes enviar al menos un producto para importar.', 400);
+        }
+        if (body.items.length > MAX_CATALOG_IMPORT_ROWS) {
+          return errorResponse(
+            `Máximo ${MAX_CATALOG_IMPORT_ROWS} productos por lote de importación.`,
+            400
+          );
+        }
+
+        const existingResult = await env.DB.prepare(
+          `SELECT id, name, price_cents, stock, min_stock, unit, category, barcode, image_url,
+                  last_cost_cents, allow_fractional, en_oferta, precio_oferta_cents,
+                  visible_kiosco, visible_tienda, expiration_date
+           FROM products
+           WHERE negocio_id = ?`
+        )
+          .bind(auth.negocioId)
+          .all<CatalogImportExistingProduct>();
+
+        const existingRows = existingResult.results || [];
+        const existingMap = new Map(existingRows.map((row) => [row.id, row]));
+
+        const plan = validateAndPlanCatalogImport(body.items, existingRows, {
+          updateMode: body.update_mode || 'upsert',
+          stockMode: body.stock_mode || 'keep_existing',
+          priceAdjustmentPercent: body.price_adjustment_percent || 0,
+        });
+
+        const rowErrors = plan.rows
+          .filter((row) => row.action === 'error')
+          .map((row) => ({
+            rowNumber: row.rowNumber,
+            name: row.rawName || `Fila ${row.rowNumber}`,
+            errors: row.errors,
+          }));
+
+        if (body.skip_invalid === false && rowErrors.length > 0) {
+          return jsonResponse(
+            {
+              error: `Se encontraron ${rowErrors.length} fila(s) con errores de validación.`,
+              details: rowErrors,
+            },
+            400
+          );
+        }
+
+        if (plan.summary.actionableCount === 0 && rowErrors.length > 0) {
+          return jsonResponse(
+            {
+              error: 'No hay filas válidas para importar. Revisa los errores detectados.',
+              details: rowErrors,
+            },
+            400
+          );
+        }
+
+        const actorName = auth.user.displayName || auth.user.email;
+        const sourceLabel =
+          body.source === 'colombian_basket'
+            ? 'Carga rápida Canasta Colombiana'
+            : 'Importación masiva CSV/Excel';
+        const batchReason = body.reason?.trim() || sourceLabel;
+
+        const statements: any[] = [];
+        const createdIds: string[] = [];
+        const updatedIds: string[] = [];
+        let priceChangesCount = 0;
+        let kardexEntriesCount = 0;
+
+        for (let idx = 0; idx < plan.rows.length; idx++) {
+          const row = plan.rows[idx];
+          if ((row.action !== 'create' && row.action !== 'update') || !row.normalized) {
+            continue;
+          }
+          const item = row.normalized;
+
+          if (row.action === 'create') {
+            const id = `prod-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`;
+            createdIds.push(id);
+            const fallbackCost = item.last_cost_cents ?? Math.round(item.price_cents * 0.7);
+            statements.push(
+              env.DB.prepare(
+                `INSERT INTO products (
+                  id, negocio_id, name, price_cents, stock, min_stock, unit, category, image_url,
+                  supplier_id, barcode, visible_kiosco, visible_tienda, en_oferta, precio_oferta_cents,
+                  wholesale_tiers_json, allow_fractional, last_cost_cents, last_cost_source, expiration_date,
+                  last_cost_updated_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'))`
+              ).bind(
+                id,
+                auth.negocioId,
+                item.name,
+                item.price_cents,
+                item.stock,
+                item.min_stock,
+                item.unit,
+                item.category,
+                item.image_url,
+                null,
+                item.barcode,
+                item.visible_kiosco ? 1 : 0,
+                item.visible_tienda ? 1 : 0,
+                item.en_oferta ? 1 : 0,
+                item.precio_oferta_cents,
+                '[]',
+                item.allow_fractional ? 1 : 0,
+                item.last_cost_cents,
+                item.last_cost_cents !== null ? 'fallback_price' : null,
+                item.expiration_date
+              )
+            );
+
+            if (item.stock > 0) {
+              kardexEntriesCount++;
+              statements.push(
+                buildKardexStatement(env.DB, {
+                  negocioId: auth.negocioId,
+                  productId: id,
+                  productName: item.name,
+                  unit: item.unit,
+                  movementType: 'initial',
+                  quantityDelta: item.stock,
+                  stockBefore: 0,
+                  stockAfter: item.stock,
+                  unitCostCents: fallbackCost,
+                  unitPriceCents: item.price_cents,
+                  totalValueCents: computeLineSubtotalCents(fallbackCost, item.stock),
+                  notes: batchReason,
+                  actorUid: auth.user.id,
+                  actorName,
+                })
+              );
+            }
+          } else if (row.action === 'update' && row.existingProductId) {
+            const prev = existingMap.get(row.existingProductId);
+            if (!prev) continue;
+            updatedIds.push(row.existingProductId);
+
+            if (item.price_cents !== prev.price_cents) {
+              priceChangesCount++;
+            }
+
+            const costChanged =
+              item.last_cost_cents !== null && item.last_cost_cents !== (prev.last_cost_cents ?? null);
+
+            statements.push(
+              env.DB.prepare(
+                `UPDATE products SET
+                  name = ?,
+                  price_cents = ?,
+                  stock = ?,
+                  min_stock = ?,
+                  unit = ?,
+                  category = ?,
+                  image_url = COALESCE(?, image_url),
+                  barcode = COALESCE(?, barcode),
+                  visible_kiosco = ?,
+                  visible_tienda = ?,
+                  en_oferta = ?,
+                  precio_oferta_cents = ?,
+                  allow_fractional = ?,
+                  last_cost_cents = COALESCE(?, last_cost_cents),
+                  last_cost_source = COALESCE(?, last_cost_source),
+                  expiration_date = ?,
+                  updated_at = datetime('now')
+                WHERE id = ? AND negocio_id = ?`
+              ).bind(
+                item.name,
+                item.price_cents,
+                item.stock,
+                item.min_stock,
+                item.unit,
+                item.category,
+                item.image_url,
+                item.barcode,
+                item.visible_kiosco ? 1 : 0,
+                item.visible_tienda ? 1 : 0,
+                item.en_oferta ? 1 : 0,
+                item.precio_oferta_cents,
+                item.allow_fractional ? 1 : 0,
+                item.last_cost_cents,
+                costChanged ? 'fallback_price' : null,
+                item.expiration_date,
+                row.existingProductId,
+                auth.negocioId
+              )
+            );
+
+            const prevStock = roundQuantity(Number(prev.stock) || 0, true);
+            const stockDelta = roundQuantity(item.stock - prevStock, true);
+            if (Math.abs(stockDelta) >= 1e-6) {
+              kardexEntriesCount++;
+              const unitCost =
+                item.last_cost_cents ?? prev.last_cost_cents ?? Math.round(item.price_cents * 0.7);
+              statements.push(
+                buildKardexStatement(env.DB, {
+                  negocioId: auth.negocioId,
+                  productId: row.existingProductId,
+                  productName: item.name,
+                  unit: item.unit,
+                  movementType: 'adjustment',
+                  quantityDelta: stockDelta,
+                  stockBefore: prevStock,
+                  stockAfter: item.stock,
+                  unitCostCents: unitCost,
+                  unitPriceCents: item.price_cents,
+                  totalValueCents: computeLineSubtotalCents(unitCost, Math.abs(stockDelta)),
+                  notes: batchReason,
+                  actorUid: auth.user.id,
+                  actorName,
+                })
+              );
+            }
+          }
+        }
+
+        const CHUNK_SIZE = 80;
+        for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
+          await env.DB.batch(statements.slice(i, i + CHUNK_SIZE));
+        }
+
+        return jsonResponse({
+          created_count: createdIds.length,
+          updated_count: updatedIds.length,
+          skipped_count: plan.summary.skipCount,
+          error_count: rowErrors.length,
+          price_changes_count: priceChangesCount,
+          kardex_entries_count: kardexEntriesCount,
+          created_ids: createdIds,
+          updated_ids: updatedIds,
+          errors: rowErrors,
+        });
       }
 
       // POST /api/products
