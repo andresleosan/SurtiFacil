@@ -26,6 +26,8 @@ class MockD1Database implements D1Database {
     cash_withdrawals: any[];
     supplier_payables: any[];
     supplier_payable_payments: any[];
+    delivery_drivers: any[];
+    delivery_settlements: any[];
     inventory_shrinkage: any[];
     inventory_kardex: any[];
     loyalty_accounts: any[];
@@ -147,6 +149,8 @@ class MockD1Database implements D1Database {
       cash_withdrawals: [],
       supplier_payables: [],
       supplier_payable_payments: [],
+      delivery_drivers: [],
+      delivery_settlements: [],
       inventory_shrinkage: [],
       inventory_kardex: [],
       loyalty_accounts: [
@@ -302,6 +306,13 @@ class MockD1Database implements D1Database {
           return { results: prods as T[], success: true };
         }
 
+        if (q.includes('FROM customer_orders WHERE id = ? AND negocio_id = ?')) {
+          const o = db.tables.customer_orders.find(
+            (ord) => ord.id === boundValues[0] && ord.negocio_id === boundValues[1]
+          );
+          return { results: o ? [o as T] : [], success: true };
+        }
+
         if (q.includes('FROM customer_orders WHERE id = ?')) {
           const o = db.tables.customer_orders.find((ord) => ord.id === boundValues[0]);
           return { results: o ? [o as T] : [], success: true };
@@ -312,11 +323,39 @@ class MockD1Database implements D1Database {
           return { results: o ? [o as T] : [], success: true };
         }
 
+        if (q.includes('SELECT COUNT(*) as count FROM customer_orders') && q.includes("delivery_status = 'out_for_delivery'")) {
+          const count = db.tables.customer_orders.filter(
+            (o) =>
+              o.negocio_id === boundValues[0] &&
+              o.driver_id === boundValues[1] &&
+              o.delivery_status === 'out_for_delivery'
+          ).length;
+          return { results: [{ count } as unknown as T], success: true };
+        }
+
         if (q.includes('SELECT COUNT(*) as count FROM customer_orders')) {
           const count = db.tables.customer_orders.filter(
             (o) => o.negocio_id === boundValues[0] && (!boundValues[1] || o.source === boundValues[1])
           ).length;
           return { results: [{ count } as unknown as T], success: true };
+        }
+
+        if (q.includes('FROM customer_orders WHERE negocio_id = ?') && q.includes("delivery_type = 'delivery'") && q.includes('delivery_settlement_id IS NULL')) {
+          const list = db.tables.customer_orders.filter(
+            (o) =>
+              o.negocio_id === boundValues[0] &&
+              o.delivery_type === 'delivery' &&
+              o.driver_id === boundValues[1] &&
+              !o.delivery_settlement_id
+          );
+          return { results: list as T[], success: true };
+        }
+
+        if (q.includes('FROM customer_orders WHERE negocio_id = ?') && q.includes("delivery_type = 'delivery'")) {
+          const list = db.tables.customer_orders.filter(
+            (o) => o.negocio_id === boundValues[0] && o.delivery_type === 'delivery'
+          );
+          return { results: list as T[], success: true };
         }
 
         if (q.includes('FROM customer_orders WHERE negocio_id = ?')) {
@@ -400,6 +439,13 @@ class MockD1Database implements D1Database {
           return { results: items as T[], success: true };
         }
 
+        if (q.includes('FROM credit_customers WHERE negocio_id = ? AND phone = ?')) {
+          const c = db.tables.credit_customers.find(
+            (cust) => cust.negocio_id === boundValues[0] && cust.phone === boundValues[1] && cust.active === 1
+          );
+          return { results: c ? [c as T] : [], success: true };
+        }
+
         if (q.includes('FROM credit_customers WHERE negocio_id = ?')) {
           const c = db.tables.credit_customers.filter((cust) => cust.negocio_id === boundValues[0]);
           return { results: c as T[], success: true };
@@ -463,6 +509,54 @@ class MockD1Database implements D1Database {
             results: [{ count: matches.length, total_supplier_cash_cents: total } as unknown as T],
             success: true,
           };
+        }
+
+        if (q.includes('FROM delivery_drivers WHERE id = ? AND negocio_id = ?')) {
+          const d = db.tables.delivery_drivers.find(
+            (row) => row.id === boundValues[0] && row.negocio_id === boundValues[1]
+          );
+          return { results: d ? [d as T] : [], success: true };
+        }
+
+        if (q.includes('FROM delivery_drivers WHERE negocio_id = ?')) {
+          const list = db.tables.delivery_drivers.filter((row) => row.negocio_id === boundValues[0]);
+          return { results: list as T[], success: true };
+        }
+
+        if (q.includes('FROM delivery_settlements') && q.includes('total_delivery_cash_cents')) {
+          const [negId, openedAt] = boundValues;
+          const matches = db.tables.delivery_settlements.filter(
+            (s) =>
+              s.negocio_id === negId &&
+              s.payout_source === 'cash_drawer' &&
+              (s.driver_payout_cents || 0) > 0 &&
+              (!openedAt || (s.settled_at || s.created_at) >= openedAt)
+          );
+          const total = matches.reduce((sum, s) => sum + (s.driver_payout_cents || 0), 0);
+          return {
+            results: [{ count: matches.length, total_delivery_cash_cents: total } as unknown as T],
+            success: true,
+          };
+        }
+
+        if (q.includes('SELECT COALESCE(MAX(settlement_number), 0) + 1 as next_number FROM delivery_settlements')) {
+          const list = db.tables.delivery_settlements.filter((s) => s.negocio_id === boundValues[0]);
+          const maxNum = list.reduce((max, s) => Math.max(max, s.settlement_number || 0), 0);
+          return { results: [{ next_number: maxNum + 1 } as unknown as T], success: true };
+        }
+
+        if (q.includes('FROM delivery_settlements WHERE id = ? AND negocio_id = ?')) {
+          const found = db.tables.delivery_settlements.find(
+            (s) => s.id === boundValues[0] && s.negocio_id === boundValues[1]
+          );
+          return { results: found ? [found as T] : [], success: true };
+        }
+
+        if (q.includes('FROM delivery_settlements WHERE negocio_id = ?')) {
+          const list = db.tables.delivery_settlements
+            .filter((s) => s.negocio_id === boundValues[0])
+            .sort((a, b) => String(b.settled_at || '').localeCompare(String(a.settled_at || '')));
+          return { results: list as T[], success: true };
         }
 
         if (q.includes('FROM supplier_payable_payments') && q.includes('GROUP BY payable_id')) {
@@ -1349,54 +1443,181 @@ class MockD1Database implements D1Database {
         }
 
         if (q.startsWith('INSERT INTO customer_orders')) {
-          const [
-            id, negocio_id, order_code, source, customer_name, customer_phone,
-            delivery_type, delivery_address, delivery_neighborhood, payment_method,
-            items_json, subtotal_cents, coupon_code, coupon_discount_cents,
-            loyalty_account_id, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned,
-            total_cents, tracking_token,
-          ] = boundValues;
-          db.tables.customer_orders.push({
-            id,
-            negocio_id,
-            order_code,
-            source,
-            customer_name,
-            customer_phone,
-            delivery_type,
-            delivery_address,
-            delivery_neighborhood,
-            payment_method,
-            items_json,
-            subtotal_cents,
-            coupon_code,
-            coupon_discount_cents,
-            loyalty_account_id,
-            loyalty_points_redeemed,
-            loyalty_discount_cents,
-            loyalty_points_earned,
-            loyalty_settled: 0,
-            total_cents,
-            status: 'pending',
-            tracking_token,
-            created_at: new Date().toISOString(),
-          });
+          if (q.includes('delivery_fee_cents, cash_tendered_cents, change_float_cents')) {
+            const [
+              id, negocio_id, order_code, source, customer_name, customer_phone,
+              delivery_type, delivery_address, delivery_neighborhood, payment_method,
+              items_json, subtotal_cents, coupon_code, coupon_discount_cents,
+              loyalty_account_id, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned,
+              delivery_fee_cents, cash_tendered_cents, change_float_cents,
+              total_cents, tracking_token,
+            ] = boundValues;
+            db.tables.customer_orders.push({
+              id,
+              negocio_id,
+              order_code,
+              source,
+              customer_name,
+              customer_phone,
+              delivery_type,
+              delivery_address,
+              delivery_neighborhood,
+              payment_method,
+              items_json,
+              subtotal_cents,
+              coupon_code,
+              coupon_discount_cents,
+              loyalty_account_id,
+              loyalty_points_redeemed,
+              loyalty_discount_cents,
+              loyalty_points_earned,
+              loyalty_settled: 0,
+              delivery_fee_cents: delivery_fee_cents ?? 0,
+              cash_tendered_cents: cash_tendered_cents ?? 0,
+              change_float_cents: change_float_cents ?? 0,
+              delivery_status: 'unassigned',
+              driver_id: null,
+              driver_name: null,
+              delivery_notes: null,
+              dispatched_at: null,
+              delivered_at: null,
+              delivery_settlement_id: null,
+              settled_at: null,
+              total_cents,
+              status: 'pending',
+              tracking_token,
+              created_at: new Date().toISOString(),
+            });
+          } else {
+            const [
+              id, negocio_id, order_code, source, customer_name, customer_phone,
+              delivery_type, delivery_address, delivery_neighborhood, payment_method,
+              items_json, subtotal_cents, coupon_code, coupon_discount_cents,
+              loyalty_account_id, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned,
+              total_cents, tracking_token,
+            ] = boundValues;
+            db.tables.customer_orders.push({
+              id,
+              negocio_id,
+              order_code,
+              source,
+              customer_name,
+              customer_phone,
+              delivery_type,
+              delivery_address,
+              delivery_neighborhood,
+              payment_method,
+              items_json,
+              subtotal_cents,
+              coupon_code,
+              coupon_discount_cents,
+              loyalty_account_id,
+              loyalty_points_redeemed,
+              loyalty_discount_cents,
+              loyalty_points_earned,
+              loyalty_settled: 0,
+              delivery_fee_cents: 0,
+              cash_tendered_cents: 0,
+              change_float_cents: 0,
+              delivery_status: 'unassigned',
+              driver_id: null,
+              driver_name: null,
+              delivery_notes: null,
+              dispatched_at: null,
+              delivered_at: null,
+              delivery_settlement_id: null,
+              settled_at: null,
+              total_cents,
+              status: 'pending',
+              tracking_token,
+              created_at: new Date().toISOString(),
+            });
+          }
         }
 
         if (q.startsWith('UPDATE customer_orders')) {
           const negId = boundValues[boundValues.length - 1];
-          const orderId = boundValues[boundValues.length - 2];
-          const ord = db.tables.customer_orders.find((o) => o.id === orderId && o.negocio_id === negId);
-          if (ord) {
-            if (q.includes("status = 'completed'")) {
-              ord.status = 'completed';
-              ord.sale_id = boundValues[0];
-              ord.loyalty_settled = 1;
-              if (boundValues[1]) ord.loyalty_account_id = boundValues[1];
-            } else {
-              ord.status = boundValues[0];
-              ord.loyalty_settled = boundValues[1];
-              if (boundValues[2]) ord.loyalty_account_id = boundValues[2];
+          if (q.includes('WHERE delivery_settlement_id = ? AND negocio_id = ?')) {
+            const [updatedAt, settlementId] = boundValues;
+            for (const ord of db.tables.customer_orders) {
+              if (ord.delivery_settlement_id === settlementId && ord.negocio_id === negId) {
+                ord.delivery_settlement_id = null;
+                ord.settled_at = null;
+                ord.updated_at = updatedAt;
+              }
+            }
+          } else {
+            const orderId = boundValues[boundValues.length - 2];
+            const ord = db.tables.customer_orders.find((o) => o.id === orderId && o.negocio_id === negId);
+            if (ord) {
+              if (q.includes('SET delivery_settlement_id = ?')) {
+                const [settlementId, settledAt, updatedAt] = boundValues;
+                ord.delivery_settlement_id = settlementId;
+                ord.settled_at = settledAt;
+                ord.updated_at = updatedAt;
+              } else if (q.includes("delivery_status = 'out_for_delivery'") && q.includes('SET driver_id = ?')) {
+                const [driverId, driverName, cashTendered, changeFloat, notes, dispatchedAt, nextStatus, updatedAt] =
+                  boundValues;
+                ord.driver_id = driverId;
+                ord.driver_name = driverName;
+                ord.cash_tendered_cents = cashTendered;
+                ord.change_float_cents = changeFloat;
+                ord.delivery_status = 'out_for_delivery';
+                ord.delivery_notes = notes;
+                ord.dispatched_at = ord.dispatched_at || dispatchedAt;
+                ord.status = nextStatus;
+                ord.updated_at = updatedAt;
+              } else if (q.includes("SET delivery_status = 'delivered'")) {
+                if (q.includes('sale_id = ?')) {
+                  const [saleId, deliveredAt, notes, loyaltyAccId, updatedAt] = boundValues;
+                  ord.delivery_status = 'delivered';
+                  ord.status = 'completed';
+                  ord.sale_id = saleId;
+                  ord.delivered_at = ord.delivered_at || deliveredAt;
+                  if (notes) ord.delivery_notes = notes;
+                  ord.loyalty_settled = 1;
+                  if (loyaltyAccId) ord.loyalty_account_id = loyaltyAccId;
+                  ord.updated_at = updatedAt;
+                } else {
+                  const [deliveredAt, notes, updatedAt] = boundValues;
+                  ord.delivery_status = 'delivered';
+                  ord.status = 'completed';
+                  ord.delivered_at = ord.delivered_at || deliveredAt;
+                  if (notes) ord.delivery_notes = notes;
+                  ord.updated_at = updatedAt;
+                }
+              } else if (q.includes("SET delivery_status = 'failed'")) {
+                const [loyaltySettled, notes, updatedAt] = boundValues;
+                ord.delivery_status = 'failed';
+                ord.status = 'cancelled';
+                ord.loyalty_settled = loyaltySettled;
+                if (notes) ord.delivery_notes = notes;
+                ord.updated_at = updatedAt;
+              } else if (q.includes('SET driver_id = NULL')) {
+                const [notes, updatedAt] = boundValues;
+                ord.driver_id = null;
+                ord.driver_name = null;
+                ord.dispatched_at = null;
+                ord.delivery_status = 'unassigned';
+                ord.status = 'preparing';
+                if (notes) ord.delivery_notes = notes;
+                ord.updated_at = updatedAt;
+              } else if (q.includes("SET delivery_status = 'out_for_delivery'")) {
+                const [notes, updatedAt] = boundValues;
+                ord.delivery_status = 'out_for_delivery';
+                ord.status = 'ready_or_on_way';
+                if (notes) ord.delivery_notes = notes;
+                ord.updated_at = updatedAt;
+              } else if (q.includes("status = 'completed'")) {
+                ord.status = 'completed';
+                ord.sale_id = boundValues[0];
+                ord.loyalty_settled = 1;
+                if (boundValues[1]) ord.loyalty_account_id = boundValues[1];
+              } else {
+                ord.status = boundValues[0];
+                ord.loyalty_settled = boundValues[1];
+                if (boundValues[2]) ord.loyalty_account_id = boundValues[2];
+              }
             }
           }
         }
@@ -1626,7 +1847,7 @@ class MockD1Database implements D1Database {
             initial_cash_cents, sales_cash_cents, credit_payments_cash_cents, expected_cash_cents,
             counted_cash_cents, difference_cents, status, breakdown_json, notes, total_sales_count,
             expenses_cash_cents, shift_id, shift_label, opened_by_uid, opened_by_name, withdrawals_cash_cents,
-            supplier_payments_cash_cents,
+            supplier_payments_cash_cents, delivery_payouts_cash_cents,
           ] = boundValues;
           db.tables.cash_closings.push({
             id,
@@ -1653,6 +1874,7 @@ class MockD1Database implements D1Database {
             opened_by_name: opened_by_name ?? null,
             withdrawals_cash_cents: withdrawals_cash_cents ?? 0,
             supplier_payments_cash_cents: supplier_payments_cash_cents ?? 0,
+            delivery_payouts_cash_cents: delivery_payouts_cash_cents ?? 0,
             created_at: new Date().toISOString(),
           });
         }
@@ -1708,6 +1930,88 @@ class MockD1Database implements D1Database {
           const [paymentId, payableId, negId] = boundValues;
           db.tables.supplier_payable_payments = db.tables.supplier_payable_payments.filter(
             (p) => !(p.id === paymentId && p.payable_id === payableId && p.negocio_id === negId)
+          );
+        }
+
+        if (q.startsWith('INSERT INTO delivery_drivers')) {
+          const [id, negocio_id, name, phone, vehicle_type, plate_or_ref, notes, created_at, updated_at] =
+            boundValues;
+          db.tables.delivery_drivers.push({
+            id,
+            negocio_id,
+            name,
+            phone,
+            vehicle_type,
+            plate_or_ref,
+            notes,
+            active: 1,
+            created_at,
+            updated_at,
+          });
+        }
+
+        if (q.startsWith('UPDATE delivery_drivers')) {
+          const [name, phone, vehicle_type, plate_or_ref, notes, active, updated_at, driverId, negId] =
+            boundValues;
+          const row = db.tables.delivery_drivers.find(
+            (d) => d.id === driverId && d.negocio_id === negId
+          );
+          if (row) {
+            row.name = name;
+            row.phone = phone;
+            row.vehicle_type = vehicle_type;
+            row.plate_or_ref = plate_or_ref;
+            row.notes = notes;
+            row.active = active;
+            row.updated_at = updated_at;
+          }
+        }
+
+        if (q.startsWith('INSERT INTO delivery_settlements')) {
+          const [
+            id, negocio_id, settlement_number, driver_id, driver_name,
+            orders_count, delivered_count, failed_count, order_ids_json,
+            total_orders_value_cents, cash_orders_total_cents, transfer_orders_total_cents,
+            credit_orders_total_cents, delivery_fees_total_cents, change_float_given_cents,
+            expected_cash_return_cents, driver_payout_cents, payout_source,
+            expected_net_return_cents, received_cash_cents, difference_cents, status,
+            notes, settled_by_uid, settled_by_name, settled_at, created_at,
+          ] = boundValues;
+          db.tables.delivery_settlements.push({
+            id,
+            negocio_id,
+            settlement_number,
+            driver_id,
+            driver_name,
+            orders_count,
+            delivered_count,
+            failed_count,
+            order_ids_json,
+            total_orders_value_cents,
+            cash_orders_total_cents,
+            transfer_orders_total_cents,
+            credit_orders_total_cents,
+            delivery_fees_total_cents,
+            change_float_given_cents,
+            expected_cash_return_cents,
+            driver_payout_cents,
+            payout_source,
+            expected_net_return_cents,
+            received_cash_cents,
+            difference_cents,
+            status,
+            notes,
+            settled_by_uid,
+            settled_by_name,
+            settled_at,
+            created_at,
+          });
+        }
+
+        if (q.startsWith('DELETE FROM delivery_settlements WHERE id = ?')) {
+          const [settlementId, negId] = boundValues;
+          db.tables.delivery_settlements = db.tables.delivery_settlements.filter(
+            (s) => !(s.id === settlementId && s.negocio_id === negId)
           );
         }
 
@@ -4210,6 +4514,227 @@ describe('Cloudflare Pages Functions API (/api/*)', () => {
         createMockContext(
           'DELETE',
           `http://localhost/api/supplier-payables/${createdPayable.id}/payments/${cashPaymentId}`,
+          adminAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(revertClosedRes.status).toBe(409);
+    });
+  });
+
+  describe('10. Gestión de Domicilios, Repartidores y Liquidación (/api/delivery-drivers, /deliveries, /delivery-settlements)', () => {
+    it('permite crear repartidor (RBAC 403 cajero), asignar con vueltas, facturar al entregar, liquidar con impacto en arqueo y aislar multi-tenant', async () => {
+      const cashierAuth = { Authorization: 'Bearer mock:cashier-1:cajero@surtifacil.com:cashier' };
+      const adminAuth = { Authorization: 'Bearer mock:admin-1:admin@surtifacil.com:admin' };
+      const otherStoreAuth = { Authorization: 'Bearer mock:other-admin:otro@tienda.com:admin:otra-tienda' };
+      db.tables.negocios[0].costo_domicilio_cents = 350000; // $ 3.500 COP
+
+      // 1. Rol Cajero NO puede crear repartidores (403)
+      const cashierCreateDrv = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/delivery-drivers',
+          cashierAuth,
+          { name: 'Repartidor No Autorizado', vehicle_type: 'moto' },
+          db
+        ) as any
+      );
+      expect(cashierCreateDrv.status).toBe(403);
+
+      // 2. Admin crea repartidor válido
+      const adminCreateDrv = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/delivery-drivers',
+          adminAuth,
+          { name: 'Julián Restrepo', phone: '3007778899', vehicle_type: 'moto', plate_or_ref: 'KLM-45E' },
+          db
+        ) as any
+      );
+      expect(adminCreateDrv.status).toBe(201);
+      const driver = await adminCreateDrv.json();
+      expect(driver.id).toBeTruthy();
+
+      // 3. Cliente crea pedido a domicilio en efectivo pagando con billete de $ 50.000
+      const orderCreateRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/customer-orders',
+          {},
+          {
+            slug: 'surtifacil',
+            source: 'web',
+            customer_name: 'Doña Gloria',
+            customer_phone: '3001112233',
+            delivery_type: 'delivery',
+            delivery_address: 'Calle 52 # 48-15',
+            delivery_neighborhood: 'Centro',
+            payment_method: 'cash',
+            cash_tendered_cents: 5000000,
+            items: [{ product_id: 'p-1', quantity: 2 }], // 2 * 450000 = 900000 + 350000 envío = 1250000
+          },
+          db
+        ) as any
+      );
+      expect(orderCreateRes.status).toBe(201);
+      const orderJson = await orderCreateRes.json();
+      const order = orderJson.order;
+      expect(order.total_cents).toBe(1250000);
+      expect(order.cash_tendered_cents).toBe(5000000);
+      expect(order.change_float_cents).toBe(3750000); // 50.000 - 12.500 = 37.500
+
+      // 4. Cajero asigna el pedido al repartidor y verifica rastreo público
+      const assignRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/deliveries/${order.id}/assign`,
+          cashierAuth,
+          {
+            driver_id: driver.id,
+            cash_tendered_cents: 5000000,
+            delivery_notes: 'Timbrar en portería',
+          },
+          db
+        ) as any
+      );
+      expect(assignRes.status).toBe(200);
+      const assigned = await assignRes.json();
+      expect(assigned.delivery_status).toBe('out_for_delivery');
+      expect(assigned.driver_name).toBe('Julián Restrepo');
+      expect(assigned.change_float_cents).toBe(3750000);
+
+      const trackRes = await onRequest(
+        createMockContext(
+          'GET',
+          `http://localhost/api/customer-orders/track/${order.tracking_token}`,
+          {},
+          null,
+          db
+        ) as any
+      );
+      expect(trackRes.status).toBe(200);
+      const trackData = await trackRes.json();
+      expect(trackData.order.driver_name).toBe('Julián Restrepo');
+      expect(trackData.order.driver_vehicle_type).toBe('moto');
+      expect(trackData.order.change_float_cents).toBe(3750000);
+
+      // 5. Marcar pedido como entregado -> crea venta atómica, descuenta stock y registra Kardex
+      const stockBefore = db.tables.products.find((p) => p.id === 'p-1')!.stock;
+      const deliveredRes = await onRequest(
+        createMockContext(
+          'PUT',
+          `http://localhost/api/deliveries/${order.id}/status`,
+          cashierAuth,
+          { delivery_status: 'delivered' },
+          db
+        ) as any
+      );
+      expect(deliveredRes.status).toBe(200);
+      const delivered = await deliveredRes.json();
+      expect(delivered.delivery_status).toBe('delivered');
+      expect(delivered.status).toBe('completed');
+      expect(delivered.sale_id).toBeTruthy();
+
+      const stockAfter = db.tables.products.find((p) => p.id === 'p-1')!.stock;
+      expect(stockAfter).toBe(stockBefore - 2);
+      expect(db.tables.sales.length).toBeGreaterThanOrEqual(1);
+      expect(db.tables.inventory_kardex.some((k) => k.reference_id === delivered.sale_id)).toBe(true);
+
+      // 6. Preview y liquidación con pago de domicilio ($ 3.500) descontado de caja
+      const previewRes = await onRequest(
+        createMockContext(
+          'GET',
+          `http://localhost/api/delivery-settlements/preview?driver_id=${driver.id}`,
+          cashierAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(previewRes.status).toBe(200);
+      const preview = await previewRes.json();
+      expect(preview.summary.delivered_count).toBe(1);
+      expect(preview.summary.expected_gross_cash_cents).toBe(5000000); // 12.500 + 37.500 = 50.000
+
+      const settleRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/delivery-settlements',
+          cashierAuth,
+          {
+            driver_id: driver.id,
+            order_ids: [order.id],
+            driver_payout_cents: 350000,
+            payout_source: 'cash_drawer',
+            received_cash_cents: 4650000,
+            notes: 'Corte turno mañana',
+          },
+          db
+        ) as any
+      );
+      expect(settleRes.status).toBe(201);
+      const settlement = await settleRes.json();
+      expect(settlement.status).toBe('balanced');
+      expect(settlement.expected_net_return_cents).toBe(4650000);
+
+      // 7. Cajero NO puede revertir liquidaciones (403)
+      const cashierRevertRes = await onRequest(
+        createMockContext(
+          'DELETE',
+          `http://localhost/api/delivery-settlements/${settlement.id}`,
+          cashierAuth,
+          null,
+          db
+        ) as any
+      );
+      expect(cashierRevertRes.status).toBe(403);
+
+      // 8. Arqueo refleja el descuento de pago domiciliario (-$ 3.500)
+      const summaryRes = await onRequest(
+        createMockContext('GET', 'http://localhost/api/cash-closings/summary', adminAuth, null, db) as any
+      );
+      expect(summaryRes.status).toBe(200);
+      const cashSummary = await summaryRes.json();
+      expect(cashSummary.delivery_payouts_cash_cents).toBe(350000);
+      expect(cashSummary.delivery_payouts_cash_count).toBe(1);
+
+      // 9. Aislamiento multi-tenant: otra tienda recibe 404 al intentar asignar pedido de surtifacil
+      db.tables.negocios.push({
+        id: 'otra-tienda',
+        slug: 'otra-tienda',
+        nombre: 'Otra Tienda',
+        estado: 'activo',
+        plan_id: 'mensual_30d',
+      });
+      const otherAssignRes = await onRequest(
+        createMockContext(
+          'POST',
+          `http://localhost/api/deliveries/${order.id}/assign`,
+          otherStoreAuth,
+          { driver_id: driver.id },
+          db
+        ) as any
+      );
+      expect(otherAssignRes.status).toBe(404);
+
+      // 10. Cerrar caja bloquea con 409 la reversión de liquidación pagada en efectivo
+      const closeRes = await onRequest(
+        createMockContext(
+          'POST',
+          'http://localhost/api/cash-closings',
+          adminAuth,
+          { initial_cash_cents: 10000000, breakdown: { bills: { '50000': 2 }, coins: {} } },
+          db
+        ) as any
+      );
+      expect(closeRes.status).toBe(201);
+      const closeData = await closeRes.json();
+      expect(closeData.delivery_payouts_cash_cents).toBe(350000);
+
+      const revertClosedRes = await onRequest(
+        createMockContext(
+          'DELETE',
+          `http://localhost/api/delivery-settlements/${settlement.id}`,
           adminAuth,
           null,
           db

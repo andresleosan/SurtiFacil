@@ -8,6 +8,10 @@ import type {
 import { mockProducts } from './mockData';
 import { parseWholesaleTiers, resolveProductUnitPricing } from '../utils/wholesalePricing';
 import {
+  calculateChangeDueCents,
+  normalizeCents,
+} from '../utils/deliveryAccounting';
+import {
   DEFAULT_LOYALTY_CONFIG,
   isValidLoyaltyPhone,
   normalizeCouponCode,
@@ -294,6 +298,17 @@ export async function createCustomerOrder(
     throw new Error(settlement.error);
   }
   const totalCents = settlement.final_total_cents;
+  const requestedCashTendered = normalizeCents(input.cash_tendered_cents);
+  const persistedCashTendered =
+    input.delivery_type === 'delivery' &&
+    input.payment_method === 'cash' &&
+    requestedCashTendered >= totalCents
+      ? requestedCashTendered
+      : 0;
+  const persistedChangeFloat =
+    persistedCashTendered > 0
+      ? calculateChangeDueCents(totalCents, persistedCashTendered)
+      : 0;
 
   const newOrder: CustomerOrder = {
     id: `ord-mock-${Date.now()}`,
@@ -316,6 +331,10 @@ export async function createCustomerOrder(
     loyalty_discount_cents: settlement.points_discount_cents,
     loyalty_points_earned: settlement.points_earned,
     loyalty_settled: 0,
+    delivery_fee_cents: deliveryFeeCents,
+    cash_tendered_cents: persistedCashTendered,
+    change_float_cents: persistedChangeFloat,
+    delivery_status: 'unassigned',
     total_cents: totalCents,
     status: 'pending',
     tracking_token: `tk_${Date.now()}`,
@@ -326,6 +345,7 @@ export async function createCustomerOrder(
   mockOrders = [newOrder, ...mockOrders];
   emitDataChange('sales');
   emitDataChange('loyalty');
+  emitDataChange('deliveries');
   return { success: true, order: newOrder };
 }
 
@@ -472,4 +492,23 @@ export async function trackCustomerOrder(token: string): Promise<{ order: Custom
       telefono_whatsapp: '+573001234567',
     },
   };
+}
+
+export function getMockDeliveryOrdersFromCustomerOrders(): CustomerOrder[] {
+  return mockOrders.filter((o) => o.delivery_type === 'delivery');
+}
+
+export function updateMockCustomerOrderFromDelivery(
+  orderId: string,
+  patch: Partial<CustomerOrder>
+): CustomerOrder | null {
+  let updated: CustomerOrder | null = null;
+  mockOrders = mockOrders.map((o) => {
+    if (o.id === orderId) {
+      updated = { ...o, ...patch, updated_at: new Date().toISOString() };
+      return updated;
+    }
+    return o;
+  });
+  return updated;
 }

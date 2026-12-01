@@ -1,6 +1,7 @@
 import { Sale } from '../firebase/db';
 import { CashClosing } from '../types/cashClosing';
 import { SupplierPayable } from '../types/supplierPayables';
+import { DeliverySettlement } from '../types/delivery';
 import { isSaleVoided, NetProfitStatement, parsePaymentBreakdown } from './saleAccounting';
 
 /**
@@ -247,5 +248,68 @@ export function exportSupplierPayablesToCSV(
     .map((row) => row.map(escapeCsvValue).join(','))
     .join('\n');
   const defaultFilename = `cuentas-por-pagar-${new Date().toISOString().split('T')[0]}.csv`;
+  downloadCSV(csvContent, filename || defaultFilename);
+}
+
+export function exportDeliverySettlementsToCSV(
+  settlements: DeliverySettlement[],
+  filename?: string
+): void {
+  const headers = [
+    '# Liquidación',
+    'Fecha Liquidación',
+    'Repartidor',
+    'Pedidos Totales',
+    'Entregados',
+    'Fallidos',
+    'Cobro Efectivo (COP)',
+    'Vueltas Llevadas (COP)',
+    'Pago Domiciliario (COP)',
+    'Origen Pago',
+    'Neto Esperado (COP)',
+    'Efectivo Recibido (COP)',
+    'Diferencia (COP)',
+    'Estado',
+    'Transferencias (COP)',
+    'Fiados (COP)',
+    'Observaciones',
+  ];
+
+  const statusLabels: Record<string, string> = {
+    balanced: 'Cuadrado',
+    surplus: 'Sobrante',
+    shortage: 'Faltante',
+  };
+
+  const sourceLabels: Record<string, string> = {
+    cash_drawer: 'Efectivo de Caja',
+    transfer: 'Transferencia',
+    none: 'Sin pago adicional',
+  };
+
+  const rows = settlements.map((s) => [
+    String(s.settlement_number),
+    s.settled_at ? new Date(s.settled_at).toLocaleString('es-CO') : '',
+    s.driver_name,
+    String(s.orders_count || 0),
+    String(s.delivered_count || 0),
+    String(s.failed_count || 0),
+    String(Math.round((s.cash_orders_total_cents || 0) / 100)),
+    String(Math.round((s.change_float_given_cents || 0) / 100)),
+    String(Math.round((s.driver_payout_cents || 0) / 100)),
+    sourceLabels[s.payout_source] || s.payout_source,
+    String(Math.round((s.expected_net_return_cents || 0) / 100)),
+    String(Math.round((s.received_cash_cents || 0) / 100)),
+    String(Math.round((s.difference_cents || 0) / 100)),
+    statusLabels[s.status] || s.status,
+    String(Math.round((s.transfer_orders_total_cents || 0) / 100)),
+    String(Math.round((s.credit_orders_total_cents || 0) / 100)),
+    s.notes || '',
+  ]);
+
+  const csvContent = [headers, ...rows]
+    .map((row) => row.map(escapeCsvValue).join(','))
+    .join('\n');
+  const defaultFilename = `liquidaciones-domicilios-${new Date().toISOString().split('T')[0]}.csv`;
   downloadCSV(csvContent, filename || defaultFilename);
 }

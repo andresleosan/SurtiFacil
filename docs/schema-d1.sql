@@ -258,6 +258,17 @@ CREATE TABLE IF NOT EXISTS customer_orders (
   loyalty_discount_cents INTEGER NOT NULL DEFAULT 0,
   loyalty_points_earned INTEGER NOT NULL DEFAULT 0,
   loyalty_settled INTEGER NOT NULL DEFAULT 0,
+  delivery_fee_cents INTEGER NOT NULL DEFAULT 0,
+  cash_tendered_cents INTEGER NOT NULL DEFAULT 0,
+  change_float_cents INTEGER NOT NULL DEFAULT 0,
+  driver_id TEXT,
+  driver_name TEXT,
+  delivery_status TEXT NOT NULL DEFAULT 'unassigned',
+  delivery_notes TEXT,
+  dispatched_at TEXT,
+  delivered_at TEXT,
+  delivery_settlement_id TEXT,
+  settled_at TEXT,
   total_cents INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK(status IN ('pending', 'preparing', 'ready_or_on_way', 'completed', 'cancelled')) DEFAULT 'pending',
   tracking_token TEXT UNIQUE,
@@ -268,6 +279,7 @@ CREATE TABLE IF NOT EXISTS customer_orders (
 
 CREATE INDEX IF NOT EXISTS idx_customer_orders_negocio ON customer_orders(negocio_id, status);
 CREATE INDEX IF NOT EXISTS idx_customer_orders_token ON customer_orders(tracking_token);
+CREATE INDEX IF NOT EXISTS idx_customer_orders_delivery ON customer_orders(negocio_id, delivery_type, delivery_status);
 
 -- 10.1 Tabla de Arqueos y Cierres de Caja en Pesos Colombianos (COP)
 CREATE TABLE IF NOT EXISTS cash_closings (
@@ -295,6 +307,7 @@ CREATE TABLE IF NOT EXISTS cash_closings (
   opened_by_name TEXT,
   withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0,
   supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0,
+  delivery_payouts_cash_cents INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -517,6 +530,56 @@ CREATE TABLE IF NOT EXISTS supplier_payable_payments (
 
 CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_payable ON supplier_payable_payments(negocio_id, payable_id, paid_at DESC);
 CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_date ON supplier_payable_payments(negocio_id, payment_method, created_at DESC);
+
+-- 10.11 Repartidores y Domiciliarios del Barrio
+CREATE TABLE IF NOT EXISTS delivery_drivers (
+  id TEXT PRIMARY KEY,
+  negocio_id TEXT NOT NULL DEFAULT 'surtifacil' REFERENCES negocios(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  phone TEXT,
+  vehicle_type TEXT NOT NULL DEFAULT 'moto' CHECK(vehicle_type IN ('moto', 'bicicleta', 'pie', 'carro')),
+  plate_or_ref TEXT,
+  notes TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_drivers_negocio ON delivery_drivers(negocio_id, active);
+
+-- 10.12 Liquidaciones Diarias y por Corte de Repartidores
+CREATE TABLE IF NOT EXISTS delivery_settlements (
+  id TEXT PRIMARY KEY,
+  negocio_id TEXT NOT NULL DEFAULT 'surtifacil' REFERENCES negocios(id) ON DELETE CASCADE,
+  settlement_number INTEGER NOT NULL,
+  driver_id TEXT NOT NULL REFERENCES delivery_drivers(id) ON DELETE RESTRICT,
+  driver_name TEXT NOT NULL,
+  orders_count INTEGER NOT NULL DEFAULT 0,
+  delivered_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  order_ids_json TEXT NOT NULL DEFAULT '[]',
+  total_orders_value_cents INTEGER NOT NULL DEFAULT 0,
+  cash_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+  transfer_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+  credit_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+  delivery_fees_total_cents INTEGER NOT NULL DEFAULT 0,
+  change_float_given_cents INTEGER NOT NULL DEFAULT 0,
+  expected_cash_return_cents INTEGER NOT NULL DEFAULT 0,
+  driver_payout_cents INTEGER NOT NULL DEFAULT 0,
+  payout_source TEXT NOT NULL DEFAULT 'none' CHECK(payout_source IN ('cash_drawer', 'transfer', 'none')),
+  expected_net_return_cents INTEGER NOT NULL DEFAULT 0,
+  received_cash_cents INTEGER NOT NULL DEFAULT 0,
+  difference_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'balanced' CHECK(status IN ('balanced', 'surplus', 'shortage')),
+  notes TEXT,
+  settled_by_uid TEXT NOT NULL DEFAULT 'system',
+  settled_by_name TEXT,
+  settled_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_settlements_negocio_date ON delivery_settlements(negocio_id, settled_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delivery_settlements_driver ON delivery_settlements(negocio_id, driver_id);
 
 -- ==============================================================================
 -- 11. Semillas Iniciales (Negocio Insignia y SuperAdmin de la Plataforma)

@@ -45,6 +45,16 @@ import {
   validatePayablePaymentInput,
 } from '../_lib/supplierPayablesAccounting';
 import {
+  calculateChangeDueCents,
+  calculateDriverSettlement,
+  normalizeCents,
+  resolveOrderDeliveryStage,
+  summarizeDriverUnsettledOrders,
+  validateAssignDeliveryInput,
+  validateDeliveryDriverInput,
+  type DeliveryPayoutSource,
+} from '../_lib/deliveryAccounting';
+import {
   DEFAULT_LOYALTY_CONFIG,
   isValidCouponCode,
   isValidLoyaltyPhone,
@@ -319,6 +329,27 @@ async function aggregateShiftSupplierCashPayments(
   }
 }
 
+async function aggregateShiftDeliveryCashPayouts(
+  db: D1Database,
+  negocioId: string,
+  openedAt: string
+): Promise<{ count: number; total_cents: number }> {
+  try {
+    const row = await db
+      .prepare(
+        "SELECT COUNT(*) as count, COALESCE(SUM(driver_payout_cents), 0) as total_delivery_cash_cents FROM delivery_settlements WHERE negocio_id = ? AND payout_source = 'cash_drawer' AND driver_payout_cents > 0 AND settled_at >= ?"
+      )
+      .bind(negocioId, openedAt)
+      .first<{ count: number; total_delivery_cash_cents: number }>();
+    return {
+      count: row?.count || 0,
+      total_cents: row?.total_delivery_cash_cents || 0,
+    };
+  } catch {
+    return { count: 0, total_cents: 0 };
+  }
+}
+
 function enrichSupplierPayableRow(row: any, paymentsCount?: number) {
   const balanceCents = Math.max(0, Number(row.balance_cents) || 0);
   const { due_state, days_until_due } = computePayableDueState({
@@ -469,6 +500,210 @@ async function appendOrderLoyaltyEarnStatements(
   }
 
   return resolvedAccountId;
+}
+
+async function buildOrderSaleConversionStatements(
+  db: D1Database,
+  negocioId: string,
+  order: any,
+  actor: { id: string; role: string; displayName?: string | null; email?: string | null },
+  options: {
+    paymentMethod?: string;
+    creditCustomerId?: string | null;
+    creditCustomerName?: string | null;
+    notePrefix?: string;
+  } = {}
+): Promise<{
+  saleId: string;
+  resolvedLoyaltyAccId: string | null;
+  statements: any[];
+}> {
+  let items: Array<any> = [];
+  try {
+    items = typeof order.items_json === 'string' ? JSON.parse(order.items_json) : order.items || [];
+  } catch {
+    items = [];
+  }
+
+  const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const paymentMethod =
+    options.paymentMethod ||
+    (order.payment_method === 'transfer'
+      ? 'other'
+      : order.payment_method === 'credit'
+        ? 'credit'
+        : 'cash');
+
+  let creditCustomerId = options.creditCustomerId || null;
+  const creditCustomerName =
+    options.creditCustomerName || (paymentMethod === 'credit' ? order.customer_name : null);
+
+  if (paymentMethod === 'credit' && !creditCustomerId && order.customer_phone) {
+    const normalizedCreditPhone = normalizeLoyaltyPhone(String(order.customer_phone));
+    if (normalizedCreditPhone) {
+      const matchedCreditCustomer = await db
+        .prepare('SELECT id FROM credit_customers WHERE negocio_id = ? AND phone = ? AND active = 1 LIMIT 1')
+        .bind(negocioId, normalizedCreditPhone)
+        .first<{ id: string }>()
+        .catch(() => null);
+      if (matchedCreditCustomer?.id) {
+        creditCustomerId = matchedCreditCustomer.id;
+      }
+    }
+  }
+
+  const batchStatements: any[] = [];
+  const resolvedLoyaltyAccId = await appendOrderLoyaltyEarnStatements(
+    db,
+    negocioId,
+    order,
+    batchStatements,
+    { id: actor.id, role: actor.role },
+    saleId
+  );
+
+  const normalizedOrderPhone = order.customer_phone ? normalizeLoyaltyPhone(String(order.customer_phone)) : '';
+
+  batchStatements.unshift(
+    db
+      .prepare(
+        `INSERT INTO sales (
+          id, negocio_id, total_cents, subtotal_cents, coupon_code, coupon_discount_cents,
+          loyalty_account_id, loyalty_phone, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned,
+          payment_method, credit_customer_id, credit_customer_name,
+          created_by_uid, created_by_role, schema_version, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, datetime('now'))`
+      )
+      .bind(
+        saleId,
+        negocioId,
+        order.total_cents,
+        order.subtotal_cents || order.total_cents,
+        order.coupon_code || null,
+        order.coupon_discount_cents || 0,
+        resolvedLoyaltyAccId,
+        isValidLoyaltyPhone(normalizedOrderPhone) ? normalizedOrderPhone : null,
+        order.loyalty_points_redeemed || 0,
+        order.loyalty_discount_cents || 0,
+        order.loyalty_points_earned || 0,
+        paymentMethod,
+        creditCustomerId,
+        creditCustomerName,
+        actor.id,
+        actor.role
+      )
+  );
+
+  const convProdIds = Array.from(new Set(items.map((it: any) => it.product_id).filter(Boolean)));
+  const convStockMap = new Map<string, { stock: number; unit: string; cost: number; price: number }>();
+  if (convProdIds.length > 0) {
+    const ph = convProdIds.map(() => '?').join(',');
+    const convProds = await db
+      .prepare(`SELECT id, stock, unit, last_cost_cents, price_cents FROM products WHERE negocio_id = ? AND id IN (${ph})`)
+      .bind(negocioId, ...convProdIds)
+      .all<{ id: string; stock: number; unit?: string; last_cost_cents?: number | null; price_cents?: number }>();
+    for (const p of convProds.results || []) {
+      convStockMap.set(p.id, {
+        stock: roundQuantity(Number(p.stock) || 0, true),
+        unit: p.unit || 'unidad',
+        cost: p.last_cost_cents ?? Math.round((Number(p.price_cents) || 0) * 0.7),
+        price: Number(p.price_cents) || 0,
+      });
+    }
+  }
+
+  for (const item of items) {
+    const itemId = `si-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const subtotal = item.subtotal_cents || computeLineSubtotalCents(item.unit_price_cents, item.quantity);
+    batchStatements.push(
+      db
+        .prepare(
+          `INSERT INTO sale_items (
+            id, sale_id, product_id, product_name, quantity, price_cents, subtotal_cents, category
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          itemId,
+          saleId,
+          item.product_id,
+          item.product_name,
+          item.quantity,
+          item.unit_price_cents,
+          subtotal,
+          item.category || null
+        )
+    );
+
+    batchStatements.push(
+      db
+        .prepare(
+          `UPDATE products SET stock = MAX(0, stock - ?), updated_at = datetime('now')
+           WHERE id = ? AND negocio_id = ?`
+        )
+        .bind(item.quantity, item.product_id, negocioId)
+    );
+
+    const pInfo = convStockMap.get(item.product_id);
+    if (pInfo) {
+      const stockBefore = pInfo.stock;
+      const stockAfter = roundQuantity(Math.max(0, stockBefore - Number(item.quantity)), true);
+      pInfo.stock = stockAfter;
+      batchStatements.push(
+        buildKardexStatement(db, {
+          negocioId,
+          productId: item.product_id,
+          productName: item.product_name,
+          unit: item.unit || pInfo.unit,
+          movementType: 'sale',
+          quantityDelta: -Number(item.quantity),
+          stockBefore,
+          stockAfter,
+          unitCostCents: pInfo.cost,
+          unitPriceCents: item.unit_price_cents,
+          totalValueCents: subtotal,
+          referenceId: saleId,
+          notes: `${options.notePrefix || 'Facturación pedido'} ${order.order_code}`,
+          actorUid: actor.id,
+          actorName: actor.displayName || actor.email || 'Sistema',
+        })
+      );
+    }
+  }
+
+  if (paymentMethod === 'credit' && creditCustomerId) {
+    const entryId = `entry-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    batchStatements.push(
+      db
+        .prepare(
+          `INSERT INTO credit_entries (
+            id, negocio_id, customer_id, type, amount_cents, description, sale_id,
+            created_by_uid, created_by_role, created_at
+          ) VALUES (?, ?, ?, 'debt', ?, ?, ?, ?, ?, datetime('now'))`
+        )
+        .bind(
+          entryId,
+          negocioId,
+          creditCustomerId,
+          order.total_cents,
+          `Pedido ${order.order_code}`,
+          saleId,
+          actor.id,
+          actor.role
+        )
+    );
+
+    batchStatements.push(
+      db
+        .prepare(
+          `UPDATE credit_customers
+           SET balance_cents = balance_cents + ?, last_entry_at = datetime('now'), updated_at = datetime('now')
+           WHERE id = ? AND negocio_id = ?`
+        )
+        .bind(order.total_cents, creditCustomerId, negocioId)
+    );
+  }
+
+  return { saleId, resolvedLoyaltyAccId, statements: batchStatements };
 }
 
 interface ProductInput {
@@ -2914,6 +3149,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           openedAt
         );
 
+        // 6. Pagos a domiciliarios descontados de caja registradora durante el turno
+        const deliveryCashPayouts = await aggregateShiftDeliveryCashPayouts(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
@@ -2921,6 +3163,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawals.total_cents,
           supplier_payments_cash_cents: supplierCashPayments.total_cents,
+          delivery_payouts_cash_cents: deliveryCashPayouts.total_cents,
         });
 
         return jsonResponse({
@@ -2936,6 +3179,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           withdrawals_cash_count: withdrawals.count,
           supplier_payments_cash_cents: supplierCashPayments.total_cents,
           supplier_payments_cash_count: supplierCashPayments.count,
+          delivery_payouts_cash_cents: deliveryCashPayouts.total_cents,
+          delivery_payouts_cash_count: deliveryCashPayouts.count,
           expected_cash_cents: expectedCashCents,
           other_sales: otherSales,
           active_shift: activeShift || null,
@@ -3034,6 +3279,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         );
         const supplierPaymentsCashCents = supplierCashPayments.total_cents;
 
+        const deliveryCashPayouts = await aggregateShiftDeliveryCashPayouts(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+        const deliveryPayoutsCashCents = deliveryCashPayouts.total_cents;
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
@@ -3041,6 +3293,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawalsCashCents,
           supplier_payments_cash_cents: supplierPaymentsCashCents,
+          delivery_payouts_cash_cents: deliveryPayoutsCashCents,
         });
         const { difference_cents: differenceCents, status } = calculateClosingStatus(
           expectedCashCents,
@@ -3063,8 +3316,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               initial_cash_cents, sales_cash_cents, credit_payments_cash_cents, expected_cash_cents,
               counted_cash_cents, difference_cents, status, breakdown_json, notes, total_sales_count,
               expenses_cash_cents, shift_id, shift_label, opened_by_uid, opened_by_name, withdrawals_cash_cents,
-              supplier_payments_cash_cents, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+              supplier_payments_cash_cents, delivery_payouts_cash_cents, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
           ).bind(
             closingId,
             auth.negocioId,
@@ -3089,7 +3342,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             activeShift?.opened_by_uid || null,
             activeShift?.opened_by_name || null,
             withdrawalsCashCents,
-            supplierPaymentsCashCents
+            supplierPaymentsCashCents,
+            deliveryPayoutsCashCents
           ),
         ];
 
@@ -3396,6 +3650,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           openedAt
         );
 
+        const deliveryCashPayouts = await aggregateShiftDeliveryCashPayouts(
+          env.DB,
+          auth.negocioId,
+          openedAt
+        );
+
         const expectedCashCents = calculateExpectedDrawerCashCents({
           initial_cash_cents: initialCashCents,
           sales_cash_cents: salesCashCents,
@@ -3403,6 +3663,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           expenses_cash_cents: expensesCashCents,
           withdrawals_cash_cents: withdrawalsTotalCents,
           supplier_payments_cash_cents: supplierCashPayments.total_cents,
+          delivery_payouts_cash_cents: deliveryCashPayouts.total_cents,
         });
 
         return jsonResponse({
@@ -3422,6 +3683,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             withdrawals_cash_count: withdrawalsList.length,
             supplier_payments_cash_cents: supplierCashPayments.total_cents,
             supplier_payments_cash_count: supplierCashPayments.count,
+            delivery_payouts_cash_cents: deliveryCashPayouts.total_cents,
+            delivery_payouts_cash_count: deliveryCashPayouts.count,
             expected_cash_cents: expectedCashCents,
             other_sales: otherSales,
             active_shift: activeShift || null,
@@ -5176,9 +5439,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           items = JSON.parse(order.items_json);
         } catch {}
 
+        let driverVehicleType: string | null = null;
+        let driverName: string | null = order.driver_name || null;
+        if (order.driver_id) {
+          const driverRow = await env.DB.prepare(
+            'SELECT name, vehicle_type FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+          )
+            .bind(order.driver_id, order.negocio_id)
+            .first<{ name?: string; vehicle_type?: string }>()
+            .catch(() => null);
+          if (driverRow) {
+            driverName = driverRow.name || driverName;
+            driverVehicleType = driverRow.vehicle_type || null;
+          }
+        }
+
         return jsonResponse({
           order: {
             ...order,
+            driver_name: driverName,
+            driver_vehicle_type: driverVehicleType,
             items,
           },
           store,
@@ -5343,6 +5623,17 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         }
 
         const finalOrderTotalCents = settlement.final_total_cents;
+        const requestedCashTenderedCents = normalizeCents(body.cash_tendered_cents);
+        const persistedCashTenderedCents =
+          deliveryType === 'delivery' &&
+          paymentMethod === 'cash' &&
+          requestedCashTenderedCents >= finalOrderTotalCents
+            ? requestedCashTenderedCents
+            : 0;
+        const persistedChangeFloatCents =
+          persistedCashTenderedCents > 0
+            ? calculateChangeDueCents(finalOrderTotalCents, persistedCashTenderedCents)
+            : 0;
 
         // Generar código de turno correlativo por negocio
         const countRes = await env.DB.prepare(
@@ -5366,8 +5657,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               delivery_type, delivery_address, delivery_neighborhood, payment_method,
               items_json, subtotal_cents, coupon_code, coupon_discount_cents,
               loyalty_account_id, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned, loyalty_settled,
+              delivery_fee_cents, cash_tendered_cents, change_float_cents, delivery_status,
               total_cents, status, tracking_token, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, datetime('now'), datetime('now'))`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'unassigned', ?, 'pending', ?, datetime('now'), datetime('now'))`
           ).bind(
             orderId,
             negocio.id,
@@ -5387,6 +5679,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             settlement.points_redeemed,
             settlement.points_discount_cents,
             settlement.points_earned,
+            deliveryFeeCents,
+            persistedCashTenderedCents,
+            persistedChangeFloatCents,
             finalOrderTotalCents,
             trackingToken
           )
@@ -5607,163 +5902,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           });
         }
 
-        let items: Array<any> = [];
-        try {
-          items = JSON.parse(order.items_json);
-        } catch {}
+        const { saleId, resolvedLoyaltyAccId, statements: batchStatements } =
+          await buildOrderSaleConversionStatements(env.DB, auth.negocioId, order, auth.user, {
+            paymentMethod: body.payment_method,
+            creditCustomerId: body.credit_customer_id,
+            creditCustomerName: body.credit_customer_name,
+            notePrefix: 'Facturación pedido',
+          });
 
-        const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-        const paymentMethod = body.payment_method || (order.payment_method === 'transfer' ? 'other' : order.payment_method === 'credit' ? 'credit' : 'cash');
-        const creditCustomerId = body.credit_customer_id || null;
-        const creditCustomerName = body.credit_customer_name || (paymentMethod === 'credit' ? order.customer_name : null);
-
-        // Operación atómica en D1 batch
-        const batchStatements: any[] = [];
-        const resolvedLoyaltyAccId = await appendOrderLoyaltyEarnStatements(
-          env.DB,
-          auth.negocioId,
-          order,
-          batchStatements,
-          { id: auth.user.id, role: auth.user.role },
-          saleId
-        );
-
-        const normalizedOrderPhone = order.customer_phone ? normalizeLoyaltyPhone(String(order.customer_phone)) : '';
-
-        // 1. Insertar venta
-        batchStatements.unshift(
-          env.DB.prepare(
-            `INSERT INTO sales (
-              id, negocio_id, total_cents, subtotal_cents, coupon_code, coupon_discount_cents,
-              loyalty_account_id, loyalty_phone, loyalty_points_redeemed, loyalty_discount_cents, loyalty_points_earned,
-              payment_method, credit_customer_id, credit_customer_name,
-              created_by_uid, created_by_role, schema_version, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, datetime('now'))`
-          ).bind(
-            saleId,
-            auth.negocioId,
-            order.total_cents,
-            order.subtotal_cents || order.total_cents,
-            order.coupon_code || null,
-            order.coupon_discount_cents || 0,
-            resolvedLoyaltyAccId,
-            isValidLoyaltyPhone(normalizedOrderPhone) ? normalizedOrderPhone : null,
-            order.loyalty_points_redeemed || 0,
-            order.loyalty_discount_cents || 0,
-            order.loyalty_points_earned || 0,
-            paymentMethod,
-            creditCustomerId,
-            creditCustomerName,
-            auth.user.id,
-            auth.user.role
-          )
-        );
-
-        // 2. Insertar items, descontar stock y registrar en Kardex
-        const convProdIds = Array.from(new Set(items.map((it: any) => it.product_id).filter(Boolean)));
-        const convStockMap = new Map<string, { stock: number; unit: string; cost: number; price: number }>();
-        if (convProdIds.length > 0) {
-          const ph = convProdIds.map(() => '?').join(',');
-          const convProds = await env.DB.prepare(
-            `SELECT id, stock, unit, last_cost_cents, price_cents FROM products WHERE negocio_id = ? AND id IN (${ph})`
-          )
-            .bind(auth.negocioId, ...convProdIds)
-            .all<{ id: string; stock: number; unit?: string; last_cost_cents?: number | null; price_cents?: number }>();
-          for (const p of convProds.results || []) {
-            convStockMap.set(p.id, {
-              stock: roundQuantity(Number(p.stock) || 0, true),
-              unit: p.unit || 'unidad',
-              cost: p.last_cost_cents ?? Math.round((Number(p.price_cents) || 0) * 0.7),
-              price: Number(p.price_cents) || 0,
-            });
-          }
-        }
-
-        for (const item of items) {
-          const itemId = `si-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-          const subtotal = item.subtotal_cents || computeLineSubtotalCents(item.unit_price_cents, item.quantity);
-          batchStatements.push(
-            env.DB.prepare(
-              `INSERT INTO sale_items (
-                id, sale_id, product_id, product_name, quantity, price_cents, subtotal_cents, category
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(
-              itemId,
-              saleId,
-              item.product_id,
-              item.product_name,
-              item.quantity,
-              item.unit_price_cents,
-              subtotal,
-              item.category || null
-            )
-          );
-
-          batchStatements.push(
-            env.DB.prepare(
-              `UPDATE products SET stock = MAX(0, stock - ?), updated_at = datetime('now')
-               WHERE id = ? AND negocio_id = ?`
-            ).bind(item.quantity, item.product_id, auth.negocioId)
-          );
-
-          const pInfo = convStockMap.get(item.product_id);
-          if (pInfo) {
-            const stockBefore = pInfo.stock;
-            const stockAfter = roundQuantity(Math.max(0, stockBefore - Number(item.quantity)), true);
-            pInfo.stock = stockAfter;
-            batchStatements.push(
-              buildKardexStatement(env.DB, {
-                negocioId: auth.negocioId,
-                productId: item.product_id,
-                productName: item.product_name,
-                unit: item.unit || pInfo.unit,
-                movementType: 'sale',
-                quantityDelta: -Number(item.quantity),
-                stockBefore,
-                stockAfter,
-                unitCostCents: pInfo.cost,
-                unitPriceCents: item.unit_price_cents,
-                totalValueCents: subtotal,
-                referenceId: saleId,
-                notes: `Facturación pedido ${order.order_code}`,
-                actorUid: auth.user.id,
-                actorName: auth.user.displayName || auth.user.email,
-              })
-            );
-          }
-        }
-
-        // 3. Si fue fiado, crear cargo en credit_entries si se especificó el cliente
-        if (paymentMethod === 'credit' && creditCustomerId) {
-          const entryId = `entry-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-          batchStatements.push(
-            env.DB.prepare(
-              `INSERT INTO credit_entries (
-                id, negocio_id, customer_id, type, amount_cents, description, sale_id,
-                created_by_uid, created_by_role, created_at
-              ) VALUES (?, ?, ?, 'debt', ?, ?, ?, ?, ?, datetime('now'))`
-            ).bind(
-              entryId,
-              auth.negocioId,
-              creditCustomerId,
-              order.total_cents,
-              `Pedido Kiosco ${order.order_code}`,
-              saleId,
-              auth.user.id,
-              auth.user.role
-            )
-          );
-
-          batchStatements.push(
-            env.DB.prepare(
-              `UPDATE credit_customers
-               SET balance_cents = balance_cents + ?, last_entry_at = datetime('now'), updated_at = datetime('now')
-               WHERE id = ? AND negocio_id = ?`
-            ).bind(order.total_cents, creditCustomerId, auth.negocioId)
-          );
-        }
-
-        // 4. Actualizar estado de customer_orders y marcar puntos liquidados
+        // Actualizar estado de customer_orders y marcar puntos liquidados
         batchStatements.push(
           env.DB.prepare(
             "UPDATE customer_orders SET status = 'completed', sale_id = ?, loyalty_settled = 1, loyalty_account_id = COALESCE(?, loyalty_account_id), updated_at = datetime('now') WHERE id = ? AND negocio_id = ?"
@@ -6738,6 +6885,884 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       });
 
       return jsonResponse(statement);
+    }
+
+    // 16. Gestión de Repartidores del Barrio (/api/delivery-drivers)
+    if (path === '/delivery-drivers' || path.startsWith('/delivery-drivers/')) {
+      const auth = await authenticateRequest(request, env);
+      const subPath = path.replace(/^\/delivery-drivers\/?/, '');
+
+      // GET /api/delivery-drivers
+      if (method === 'GET' && !subPath) {
+        const [driversRes, ordersRes] = await Promise.all([
+          env.DB.prepare(
+            'SELECT * FROM delivery_drivers WHERE negocio_id = ? ORDER BY active DESC, name ASC'
+          )
+            .bind(auth.negocioId)
+            .all<any>(),
+          env.DB.prepare(
+            "SELECT id, driver_id, delivery_status, status, payment_method, total_cents, delivery_fee_cents, change_float_cents, delivery_settlement_id FROM customer_orders WHERE negocio_id = ? AND delivery_type = 'delivery' AND delivery_settlement_id IS NULL AND driver_id IS NOT NULL"
+          )
+            .bind(auth.negocioId)
+            .all<any>(),
+        ]);
+
+        const ordersByDriver = new Map<string, any[]>();
+        for (const o of ordersRes.results || []) {
+          const list = ordersByDriver.get(o.driver_id) || [];
+          list.push(o);
+          ordersByDriver.set(o.driver_id, list);
+        }
+
+        const enriched = (driversRes.results || []).map((drv: any) => {
+          const drvOrders = ordersByDriver.get(drv.id) || [];
+          const stats = summarizeDriverUnsettledOrders(drvOrders);
+          return {
+            ...drv,
+            active: Number(drv.active ?? 1),
+            in_route_count: stats.in_route_count,
+            unsettled_delivered_count: stats.delivered_count,
+            unsettled_failed_count: stats.failed_count,
+            unsettled_cash_due_cents: stats.expected_gross_cash_cents,
+            unsettled_float_cents: stats.change_float_given_cents,
+          };
+        });
+
+        return jsonResponse(enriched);
+      }
+
+      // POST /api/delivery-drivers (Solo Admin o Gerente)
+      if (method === 'POST' && !subPath) {
+        if (auth.user.role === 'cashier') {
+          return errorResponse(
+            'Solo administradores y gerentes pueden registrar repartidores.',
+            403
+          );
+        }
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const validated = validateDeliveryDriverInput(body);
+        if (!validated.valid) {
+          return errorResponse(validated.error, 400);
+        }
+
+        const driverId = `drv-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        const nowIso = new Date().toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO delivery_drivers (
+            id, negocio_id, name, phone, vehicle_type, plate_or_ref, notes, active, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+        )
+          .bind(
+            driverId,
+            auth.negocioId,
+            validated.name,
+            validated.phone,
+            validated.vehicle_type,
+            validated.plate_or_ref,
+            validated.notes,
+            nowIso,
+            nowIso
+          )
+          .run();
+
+        const created = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(driverId, auth.negocioId)
+          .first<any>();
+
+        return jsonResponse(
+          {
+            ...created,
+            in_route_count: 0,
+            unsettled_delivered_count: 0,
+            unsettled_failed_count: 0,
+            unsettled_cash_due_cents: 0,
+            unsettled_float_cents: 0,
+          },
+          201
+        );
+      }
+
+      // PUT /api/delivery-drivers/:id (Solo Admin o Gerente)
+      if (method === 'PUT' && subPath && !subPath.includes('/')) {
+        if (auth.user.role === 'cashier') {
+          return errorResponse(
+            'Solo administradores y gerentes pueden editar repartidores.',
+            403
+          );
+        }
+        const driverId = decodeURIComponent(subPath);
+        const existing = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(driverId, auth.negocioId)
+          .first<any>();
+        if (!existing) {
+          return errorResponse('Repartidor no encontrado en este negocio.', 404);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const nextActive =
+          body.active === undefined ? Number(existing.active ?? 1) : body.active ? 1 : 0;
+
+        if (nextActive === 0) {
+          const inRoute = await env.DB.prepare(
+            "SELECT COUNT(*) as count FROM customer_orders WHERE negocio_id = ? AND driver_id = ? AND delivery_status = 'out_for_delivery'"
+          )
+            .bind(auth.negocioId, driverId)
+            .first<{ count: number }>();
+          if ((inRoute?.count || 0) > 0) {
+            return errorResponse(
+              'No puedes desactivar un repartidor con domicilios actualmente en camino.',
+              409
+            );
+          }
+        }
+
+        const validated = validateDeliveryDriverInput({
+          name: body.name !== undefined ? body.name : existing.name,
+          phone: body.phone !== undefined ? body.phone : existing.phone,
+          vehicle_type: body.vehicle_type !== undefined ? body.vehicle_type : existing.vehicle_type,
+          plate_or_ref: body.plate_or_ref !== undefined ? body.plate_or_ref : existing.plate_or_ref,
+          notes: body.notes !== undefined ? body.notes : existing.notes,
+        });
+        if (!validated.valid) {
+          return errorResponse(validated.error, 400);
+        }
+
+        const nowIso = new Date().toISOString();
+        await env.DB.prepare(
+          `UPDATE delivery_drivers
+           SET name = ?, phone = ?, vehicle_type = ?, plate_or_ref = ?, notes = ?, active = ?, updated_at = ?
+           WHERE id = ? AND negocio_id = ?`
+        )
+          .bind(
+            validated.name,
+            validated.phone,
+            validated.vehicle_type,
+            validated.plate_or_ref,
+            validated.notes,
+            nextActive,
+            nowIso,
+            driverId,
+            auth.negocioId
+          )
+          .run();
+
+        const updated = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(driverId, auth.negocioId)
+          .first<any>();
+
+        return jsonResponse(updated);
+      }
+    }
+
+    // 17. Despacho y Seguimiento de Domicilios (/api/deliveries)
+    if (path === '/deliveries' || path.startsWith('/deliveries/')) {
+      const auth = await authenticateRequest(request, env);
+      const subPath = path.replace(/^\/deliveries\/?/, '');
+
+      // GET /api/deliveries
+      if (method === 'GET' && !subPath) {
+        const [ordersRes, driversRes, settlementsRes] = await Promise.all([
+          env.DB.prepare(
+            "SELECT * FROM customer_orders WHERE negocio_id = ? AND delivery_type = 'delivery' ORDER BY created_at DESC LIMIT 100"
+          )
+            .bind(auth.negocioId)
+            .all<any>(),
+          env.DB.prepare(
+            'SELECT * FROM delivery_drivers WHERE negocio_id = ? ORDER BY active DESC, name ASC'
+          )
+            .bind(auth.negocioId)
+            .all<any>(),
+          env.DB.prepare(
+            'SELECT * FROM delivery_settlements WHERE negocio_id = ? ORDER BY settled_at DESC LIMIT 50'
+          )
+            .bind(auth.negocioId)
+            .all<any>(),
+        ]);
+
+        const orders = (ordersRes.results || []).map((row: any) => {
+          let items = [];
+          try {
+            items = typeof row.items_json === 'string' ? JSON.parse(row.items_json) : row.items || [];
+          } catch {}
+          return {
+            ...row,
+            delivery_status: resolveOrderDeliveryStage(row),
+            cash_tendered_cents: normalizeCents(row.cash_tendered_cents),
+            change_float_cents: normalizeCents(row.change_float_cents),
+            delivery_fee_cents: normalizeCents(row.delivery_fee_cents),
+            items,
+          };
+        });
+
+        const ordersByDriver = new Map<string, any[]>();
+        let unassignedCount = 0;
+        let outForDeliveryCount = 0;
+        let deliveredUnsettledCount = 0;
+        let failedUnsettledCount = 0;
+        let settledCount = 0;
+        let cashInStreetCents = 0;
+        let floatInStreetCents = 0;
+        let totalUnsettledCashCents = 0;
+
+        for (const o of orders) {
+          if (o.driver_id && !o.delivery_settlement_id) {
+            const list = ordersByDriver.get(o.driver_id) || [];
+            list.push(o);
+            ordersByDriver.set(o.driver_id, list);
+          }
+
+          if (o.delivery_settlement_id) {
+            settledCount += 1;
+            continue;
+          }
+
+          if (o.delivery_status === 'unassigned') {
+            if (o.status !== 'cancelled') unassignedCount += 1;
+          } else if (o.delivery_status === 'out_for_delivery') {
+            outForDeliveryCount += 1;
+            if (o.payment_method === 'cash') {
+              cashInStreetCents += normalizeCents(o.total_cents);
+              floatInStreetCents += normalizeCents(o.change_float_cents);
+            }
+          } else if (o.delivery_status === 'delivered') {
+            deliveredUnsettledCount += 1;
+            if (o.payment_method === 'cash') {
+              totalUnsettledCashCents +=
+                normalizeCents(o.total_cents) + normalizeCents(o.change_float_cents);
+            }
+          } else if (o.delivery_status === 'failed') {
+            failedUnsettledCount += 1;
+            totalUnsettledCashCents += normalizeCents(o.change_float_cents);
+          }
+        }
+
+        const drivers = (driversRes.results || []).map((drv: any) => {
+          const stats = summarizeDriverUnsettledOrders(ordersByDriver.get(drv.id) || []);
+          return {
+            ...drv,
+            active: Number(drv.active ?? 1),
+            in_route_count: stats.in_route_count,
+            unsettled_delivered_count: stats.delivered_count,
+            unsettled_failed_count: stats.failed_count,
+            unsettled_cash_due_cents: stats.expected_gross_cash_cents,
+            unsettled_float_cents: stats.change_float_given_cents,
+          };
+        });
+
+        const settlements = (settlementsRes.results || []).map((s: any) => {
+          let orderIds: string[] = [];
+          try {
+            orderIds = typeof s.order_ids_json === 'string' ? JSON.parse(s.order_ids_json) : [];
+          } catch {}
+          return { ...s, order_ids: orderIds };
+        });
+
+        return jsonResponse({
+          orders,
+          drivers,
+          settlements,
+          summary: {
+            unassigned_count: unassignedCount,
+            out_for_delivery_count: outForDeliveryCount,
+            delivered_unsettled_count: deliveredUnsettledCount,
+            failed_unsettled_count: failedUnsettledCount,
+            settled_count: settledCount,
+            cash_in_street_cents: cashInStreetCents + floatInStreetCents,
+            float_in_street_cents: floatInStreetCents,
+            total_unsettled_cash_cents: totalUnsettledCashCents,
+            drivers_active_count: drivers.filter((d: any) => d.active === 1).length,
+          },
+        });
+      }
+
+      // POST /api/deliveries/:orderId/assign
+      const assignMatch = /^([^/]+)\/assign$/.exec(subPath);
+      if (method === 'POST' && assignMatch) {
+        const orderId = decodeURIComponent(assignMatch[1]);
+        const order = await env.DB.prepare(
+          'SELECT * FROM customer_orders WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(orderId, auth.negocioId)
+          .first<any>();
+
+        if (!order) {
+          return errorResponse('Pedido de domicilio no encontrado en este negocio.', 404);
+        }
+        if (order.delivery_type !== 'delivery') {
+          return errorResponse('Este pedido es para retiro en mostrador, no es un domicilio.', 400);
+        }
+        if (order.delivery_settlement_id) {
+          return errorResponse('Este pedido ya fue incluido en una liquidación.', 409);
+        }
+        if (order.status === 'cancelled' || order.delivery_status === 'failed') {
+          return errorResponse('No se puede asignar un pedido cancelado o fallido.', 409);
+        }
+        if (order.delivery_status === 'delivered') {
+          return errorResponse('Este domicilio ya fue marcado como entregado.', 409);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const validated = validateAssignDeliveryInput({
+          driver_id: body.driver_id,
+          payment_method: order.payment_method,
+          total_cents: order.total_cents,
+          cash_tendered_cents:
+            body.cash_tendered_cents !== undefined
+              ? body.cash_tendered_cents
+              : order.cash_tendered_cents,
+          change_float_cents: body.change_float_cents,
+          delivery_notes:
+            body.delivery_notes !== undefined ? body.delivery_notes : order.delivery_notes,
+        });
+        if (!validated.valid) {
+          return errorResponse(validated.error, 400);
+        }
+
+        const driver = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(validated.driver_id, auth.negocioId)
+          .first<any>();
+
+        if (!driver) {
+          return errorResponse('El repartidor seleccionado no pertenece a este negocio.', 404);
+        }
+        if (Number(driver.active ?? 1) !== 1) {
+          return errorResponse('El repartidor seleccionado se encuentra inactivo.', 409);
+        }
+
+        const nextCustomerStatus =
+          order.status === 'pending' || order.status === 'preparing'
+            ? 'ready_or_on_way'
+            : order.status;
+        const nowIso = new Date().toISOString();
+
+        await env.DB.prepare(
+          `UPDATE customer_orders
+           SET driver_id = ?,
+               driver_name = ?,
+               cash_tendered_cents = ?,
+               change_float_cents = ?,
+               delivery_status = 'out_for_delivery',
+               delivery_notes = ?,
+               dispatched_at = COALESCE(dispatched_at, ?),
+               status = ?,
+               updated_at = ?
+           WHERE id = ? AND negocio_id = ?`
+        )
+          .bind(
+            driver.id,
+            driver.name,
+            validated.cash_tendered_cents,
+            validated.change_float_cents,
+            validated.delivery_notes,
+            nowIso,
+            nextCustomerStatus,
+            nowIso,
+            orderId,
+            auth.negocioId
+          )
+          .run();
+
+        const updated = await env.DB.prepare(
+          'SELECT * FROM customer_orders WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(orderId, auth.negocioId)
+          .first<any>();
+        let items = [];
+        try {
+          items = JSON.parse(updated.items_json);
+        } catch {}
+
+        return jsonResponse({ ...updated, items });
+      }
+
+      // PUT /api/deliveries/:orderId/status
+      const statusMatch = /^([^/]+)\/status$/.exec(subPath);
+      if (method === 'PUT' && statusMatch) {
+        const orderId = decodeURIComponent(statusMatch[1]);
+        const order = await env.DB.prepare(
+          'SELECT * FROM customer_orders WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(orderId, auth.negocioId)
+          .first<any>();
+
+        if (!order) {
+          return errorResponse('Pedido de domicilio no encontrado en este negocio.', 404);
+        }
+        if (order.delivery_type !== 'delivery') {
+          return errorResponse('Este pedido no corresponde a un domicilio.', 400);
+        }
+        if (order.delivery_settlement_id) {
+          return errorResponse('Este domicilio ya fue liquidado y no puede cambiar de estado.', 409);
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          delivery_status?: string;
+          delivery_notes?: string;
+          credit_customer_id?: string;
+        };
+        const nextDeliveryStatus = body.delivery_status;
+        if (!['unassigned', 'out_for_delivery', 'delivered', 'failed'].includes(String(nextDeliveryStatus))) {
+          return errorResponse('Estado de domicilio no válido.', 400);
+        }
+
+        const cleanNotes =
+          typeof body.delivery_notes === 'string' && body.delivery_notes.trim()
+            ? body.delivery_notes.trim().slice(0, 300)
+            : null;
+        const nowIso = new Date().toISOString();
+
+        if (nextDeliveryStatus === 'delivered') {
+          if (order.status === 'cancelled' || order.delivery_status === 'failed') {
+            return errorResponse('No se puede marcar como entregado un pedido fallido o cancelado.', 409);
+          }
+
+          if (!order.sale_id) {
+            const { saleId, resolvedLoyaltyAccId, statements } =
+              await buildOrderSaleConversionStatements(env.DB, auth.negocioId, order, auth.user, {
+                creditCustomerId: body.credit_customer_id || null,
+                notePrefix: 'Domicilio entregado',
+              });
+
+            statements.push(
+              env.DB.prepare(
+                `UPDATE customer_orders
+                 SET delivery_status = 'delivered',
+                     status = 'completed',
+                     sale_id = ?,
+                     delivered_at = COALESCE(delivered_at, ?),
+                     delivery_notes = COALESCE(?, delivery_notes),
+                     loyalty_settled = 1,
+                     loyalty_account_id = COALESCE(?, loyalty_account_id),
+                     updated_at = ?
+                 WHERE id = ? AND negocio_id = ?`
+              ).bind(
+                saleId,
+                nowIso,
+                cleanNotes,
+                resolvedLoyaltyAccId,
+                nowIso,
+                orderId,
+                auth.negocioId
+              )
+            );
+
+            await env.DB.batch(statements);
+          } else {
+            await env.DB.prepare(
+              `UPDATE customer_orders
+               SET delivery_status = 'delivered',
+                   status = 'completed',
+                   delivered_at = COALESCE(delivered_at, ?),
+                   delivery_notes = COALESCE(?, delivery_notes),
+                   updated_at = ?
+               WHERE id = ? AND negocio_id = ?`
+            )
+              .bind(nowIso, cleanNotes, nowIso, orderId, auth.negocioId)
+              .run();
+          }
+        } else if (nextDeliveryStatus === 'failed') {
+          if (order.sale_id) {
+            return errorResponse(
+              'Este pedido ya fue facturado en caja; anula la venta desde Historial de Ventas si no se entregó.',
+              409
+            );
+          }
+
+          const failBatch: any[] = [];
+          let markSettled = order.loyalty_settled === 1;
+          if (order.status !== 'cancelled' && order.loyalty_settled !== 1) {
+            if (Number(order.loyalty_points_redeemed) > 0 && order.loyalty_account_id) {
+              const acc = await env.DB.prepare(
+                'SELECT * FROM loyalty_accounts WHERE id = ? AND negocio_id = ?'
+              )
+                .bind(order.loyalty_account_id, auth.negocioId)
+                .first<any>();
+              const refundedPoints = Math.round(Number(order.loyalty_points_redeemed) || 0);
+              if (acc && refundedPoints > 0) {
+                const nextBalance = (Number(acc.points_balance) || 0) + refundedPoints;
+                failBatch.push(
+                  env.DB.prepare(
+                    `UPDATE loyalty_accounts
+                     SET points_balance = points_balance + ?,
+                         lifetime_points_redeemed = MAX(0, lifetime_points_redeemed - ?),
+                         updated_at = ?
+                     WHERE id = ? AND negocio_id = ?`
+                  ).bind(refundedPoints, refundedPoints, nowIso, acc.id, auth.negocioId)
+                );
+                const refundMovId = `lmov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                failBatch.push(
+                  env.DB.prepare(
+                    `INSERT INTO loyalty_movements (
+                      id, negocio_id, account_id, type, points_delta, balance_after, amount_cents, description, order_id, created_by_uid, created_by_role, created_at
+                    ) VALUES (?, ?, ?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?)`
+                  ).bind(
+                    refundMovId,
+                    auth.negocioId,
+                    acc.id,
+                    refundedPoints,
+                    nextBalance,
+                    Number(order.loyalty_discount_cents) || 0,
+                    `Reintegro por domicilio fallido ${order.order_code}`,
+                    order.id,
+                    auth.user.id,
+                    auth.user.role,
+                    nowIso
+                  )
+                );
+              }
+            }
+            if (order.coupon_code) {
+              failBatch.push(
+                env.DB.prepare(
+                  'UPDATE discount_coupons SET used_count = MAX(0, used_count - 1), updated_at = ? WHERE negocio_id = ? AND code = ?'
+                ).bind(nowIso, auth.negocioId, order.coupon_code)
+              );
+            }
+            markSettled = true;
+          }
+
+          failBatch.unshift(
+            env.DB.prepare(
+              `UPDATE customer_orders
+               SET delivery_status = 'failed',
+                   status = 'cancelled',
+                   loyalty_settled = ?,
+                   delivery_notes = COALESCE(?, delivery_notes),
+                   updated_at = ?
+               WHERE id = ? AND negocio_id = ?`
+            ).bind(markSettled ? 1 : 0, cleanNotes, nowIso, orderId, auth.negocioId)
+          );
+
+          await env.DB.batch(failBatch);
+        } else if (nextDeliveryStatus === 'unassigned') {
+          if (order.delivery_status === 'delivered' || order.status === 'completed') {
+            return errorResponse('No se puede devolver a sin asignar un pedido ya entregado.', 409);
+          }
+          if (order.sale_id) {
+            return errorResponse('Este pedido ya fue facturado y no puede desasignarse.', 409);
+          }
+          await env.DB.prepare(
+            `UPDATE customer_orders
+             SET driver_id = NULL,
+                 driver_name = NULL,
+                 dispatched_at = NULL,
+                 delivery_status = 'unassigned',
+                 status = 'preparing',
+                 delivery_notes = COALESCE(?, delivery_notes),
+                 updated_at = ?
+             WHERE id = ? AND negocio_id = ?`
+          )
+            .bind(cleanNotes, nowIso, orderId, auth.negocioId)
+            .run();
+        } else {
+          if (!order.driver_id) {
+            return errorResponse('Asigna un repartidor antes de poner el pedido en camino.', 400);
+          }
+          await env.DB.prepare(
+            `UPDATE customer_orders
+             SET delivery_status = 'out_for_delivery',
+                 status = 'ready_or_on_way',
+                 delivery_notes = COALESCE(?, delivery_notes),
+                 updated_at = ?
+             WHERE id = ? AND negocio_id = ?`
+          )
+            .bind(cleanNotes, nowIso, orderId, auth.negocioId)
+            .run();
+        }
+
+        const updated = await env.DB.prepare(
+          'SELECT * FROM customer_orders WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(orderId, auth.negocioId)
+          .first<any>();
+        let items = [];
+        try {
+          items = JSON.parse(updated.items_json);
+        } catch {}
+
+        return jsonResponse({ ...updated, items });
+      }
+    }
+
+    // 18. Liquidación de Repartidores (/api/delivery-settlements)
+    if (path === '/delivery-settlements' || path.startsWith('/delivery-settlements/')) {
+      const auth = await authenticateRequest(request, env);
+      const subPath = path.replace(/^\/delivery-settlements\/?/, '');
+
+      // GET /api/delivery-settlements/preview?driver_id=...
+      if (method === 'GET' && subPath === 'preview') {
+        const driverId = (url.searchParams.get('driver_id') || '').trim();
+        if (!driverId) {
+          return errorResponse('Debes indicar el ID del repartidor.', 400);
+        }
+
+        const driver = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(driverId, auth.negocioId)
+          .first<any>();
+        if (!driver) {
+          return errorResponse('Repartidor no encontrado en este negocio.', 404);
+        }
+
+        const ordersRes = await env.DB.prepare(
+          "SELECT * FROM customer_orders WHERE negocio_id = ? AND delivery_type = 'delivery' AND driver_id = ? AND delivery_settlement_id IS NULL ORDER BY created_at ASC"
+        )
+          .bind(auth.negocioId, driverId)
+          .all<any>();
+
+        const rawOrders = (ordersRes.results || []).map((row: any) => ({
+          ...row,
+          delivery_status: resolveOrderDeliveryStage(row),
+          cash_tendered_cents: normalizeCents(row.cash_tendered_cents),
+          change_float_cents: normalizeCents(row.change_float_cents),
+          delivery_fee_cents: normalizeCents(row.delivery_fee_cents),
+        }));
+
+        const summary = summarizeDriverUnsettledOrders(rawOrders);
+        const liquidatableOrders = rawOrders.filter((o: any) =>
+          summary.liquidatable_order_ids.includes(o.id)
+        );
+
+        return jsonResponse({
+          driver,
+          summary,
+          orders: liquidatableOrders,
+        });
+      }
+
+      // GET /api/delivery-settlements
+      if (method === 'GET' && !subPath) {
+        const rows = await env.DB.prepare(
+          'SELECT * FROM delivery_settlements WHERE negocio_id = ? ORDER BY settled_at DESC LIMIT 50'
+        )
+          .bind(auth.negocioId)
+          .all<any>();
+
+        const list = (rows.results || []).map((row: any) => {
+          let orderIds: string[] = [];
+          try {
+            orderIds = typeof row.order_ids_json === 'string' ? JSON.parse(row.order_ids_json) : [];
+          } catch {}
+          return { ...row, order_ids: orderIds };
+        });
+        return jsonResponse(list);
+      }
+
+      // POST /api/delivery-settlements
+      if (method === 'POST' && !subPath) {
+        const body = (await request.json().catch(() => ({}))) as {
+          driver_id?: string;
+          order_ids?: string[];
+          driver_payout_cents?: number;
+          payout_source?: DeliveryPayoutSource;
+          received_cash_cents?: number;
+          notes?: string;
+        };
+
+        const driverId = typeof body.driver_id === 'string' ? body.driver_id.trim() : '';
+        if (!driverId) {
+          return errorResponse('Selecciona un repartidor para liquidar.', 400);
+        }
+
+        const driver = await env.DB.prepare(
+          'SELECT * FROM delivery_drivers WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(driverId, auth.negocioId)
+          .first<any>();
+        if (!driver) {
+          return errorResponse('Repartidor no encontrado en este negocio.', 404);
+        }
+
+        const ordersRes = await env.DB.prepare(
+          "SELECT * FROM customer_orders WHERE negocio_id = ? AND delivery_type = 'delivery' AND driver_id = ? AND delivery_settlement_id IS NULL"
+        )
+          .bind(auth.negocioId, driverId)
+          .all<any>();
+
+        const eligibleOrders = (ordersRes.results || []).filter((o: any) => {
+          const st = resolveOrderDeliveryStage(o);
+          return st === 'delivered' || st === 'failed';
+        });
+
+        let selectedOrders = eligibleOrders;
+        if (Array.isArray(body.order_ids) && body.order_ids.length > 0) {
+          const requestedSet = new Set(body.order_ids.map((id) => String(id)));
+          selectedOrders = eligibleOrders.filter((o: any) => requestedSet.has(o.id));
+          if (selectedOrders.length !== requestedSet.size) {
+            return errorResponse(
+              'Uno o más pedidos seleccionados ya fueron liquidados o no pertenecen al repartidor.',
+              409
+            );
+          }
+        }
+
+        if (selectedOrders.length === 0) {
+          return errorResponse(
+            'Este repartidor no tiene pedidos entregados o fallidos pendientes por liquidar.',
+            400
+          );
+        }
+
+        const summary = summarizeDriverUnsettledOrders(selectedOrders);
+        const calc = calculateDriverSettlement({
+          cash_orders_total_cents: summary.cash_orders_total_cents,
+          change_float_given_cents: summary.change_float_given_cents,
+          driver_payout_cents: body.driver_payout_cents ?? 0,
+          payout_source: body.payout_source || 'none',
+          received_cash_cents: body.received_cash_cents ?? 0,
+        });
+
+        if (!calc.valid) {
+          return errorResponse(calc.error, 400);
+        }
+
+        const maxNumRow = await env.DB.prepare(
+          'SELECT COALESCE(MAX(settlement_number), 0) + 1 as next_number FROM delivery_settlements WHERE negocio_id = ?'
+        )
+          .bind(auth.negocioId)
+          .first<{ next_number: number }>();
+
+        const settlementNumber = maxNumRow?.next_number || 1;
+        const settlementId = `dset-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        const nowIso = new Date().toISOString();
+        const actorName = auth.user.displayName || auth.user.email;
+        const cleanNotes =
+          typeof body.notes === 'string' && body.notes.trim()
+            ? body.notes.trim().slice(0, 300)
+            : null;
+        const orderIds = selectedOrders.map((o: any) => o.id);
+
+        const batchStatements: any[] = [
+          env.DB.prepare(
+            `INSERT INTO delivery_settlements (
+              id, negocio_id, settlement_number, driver_id, driver_name,
+              orders_count, delivered_count, failed_count, order_ids_json,
+              total_orders_value_cents, cash_orders_total_cents, transfer_orders_total_cents,
+              credit_orders_total_cents, delivery_fees_total_cents, change_float_given_cents,
+              expected_cash_return_cents, driver_payout_cents, payout_source,
+              expected_net_return_cents, received_cash_cents, difference_cents, status,
+              notes, settled_by_uid, settled_by_name, settled_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            settlementId,
+            auth.negocioId,
+            settlementNumber,
+            driver.id,
+            driver.name,
+            summary.orders_count,
+            summary.delivered_count,
+            summary.failed_count,
+            JSON.stringify(orderIds),
+            summary.total_orders_value_cents,
+            summary.cash_orders_total_cents,
+            summary.transfer_orders_total_cents,
+            summary.credit_orders_total_cents,
+            summary.delivery_fees_total_cents,
+            summary.change_float_given_cents,
+            calc.expected_cash_return_cents,
+            calc.driver_payout_cents,
+            calc.payout_source,
+            calc.expected_net_return_cents,
+            calc.received_cash_cents,
+            calc.difference_cents,
+            calc.status,
+            cleanNotes,
+            auth.user.id,
+            actorName,
+            nowIso,
+            nowIso
+          ),
+        ];
+
+        for (const ordId of orderIds) {
+          batchStatements.push(
+            env.DB.prepare(
+              'UPDATE customer_orders SET delivery_settlement_id = ?, settled_at = ?, updated_at = ? WHERE id = ? AND negocio_id = ?'
+            ).bind(settlementId, nowIso, nowIso, ordId, auth.negocioId)
+          );
+        }
+
+        await env.DB.batch(batchStatements);
+
+        const created = await env.DB.prepare(
+          'SELECT * FROM delivery_settlements WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(settlementId, auth.negocioId)
+          .first<any>();
+
+        return jsonResponse(
+          {
+            ...created,
+            order_ids: orderIds,
+          },
+          201
+        );
+      }
+
+      // DELETE /api/delivery-settlements/:id (Solo Admin o Gerente)
+      if (method === 'DELETE' && subPath && !subPath.includes('/')) {
+        if (auth.user.role === 'cashier') {
+          return errorResponse(
+            'Solo administradores y gerentes pueden anular liquidaciones de repartidores.',
+            403
+          );
+        }
+
+        const settlementId = decodeURIComponent(subPath);
+        const settlement = await env.DB.prepare(
+          'SELECT * FROM delivery_settlements WHERE id = ? AND negocio_id = ?'
+        )
+          .bind(settlementId, auth.negocioId)
+          .first<any>();
+
+        if (!settlement) {
+          return errorResponse('Liquidación de repartidor no encontrada.', 404);
+        }
+
+        if (
+          settlement.payout_source === 'cash_drawer' &&
+          Number(settlement.driver_payout_cents || 0) > 0
+        ) {
+          const closedAfter = await env.DB.prepare(
+            'SELECT id FROM cash_closings WHERE negocio_id = ? AND closed_at >= ? LIMIT 1'
+          )
+            .bind(auth.negocioId, settlement.settled_at || settlement.created_at)
+            .first<{ id: string }>()
+            .catch(() => null);
+
+          if (closedAfter) {
+            return errorResponse(
+              'No se puede revertir una liquidación con pago en efectivo de un turno ya cerrado.',
+              409
+            );
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare(
+            'UPDATE customer_orders SET delivery_settlement_id = NULL, settled_at = NULL, updated_at = ? WHERE delivery_settlement_id = ? AND negocio_id = ?'
+          ).bind(nowIso, settlementId, auth.negocioId),
+          env.DB.prepare(
+            'DELETE FROM delivery_settlements WHERE id = ? AND negocio_id = ?'
+          ).bind(settlementId, auth.negocioId),
+        ]);
+
+        return jsonResponse({
+          success: true,
+          deletedSettlementId: settlementId,
+        });
+      }
     }
 
     return errorResponse(`Ruta API no encontrada: ${method} /api${path}`, 404);

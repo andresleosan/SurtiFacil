@@ -204,7 +204,8 @@ export type DataEntity =
   | 'shrinkage'
   | 'loyalty'
   | 'kardex'
-  | 'supplier-payables';
+  | 'supplier-payables'
+  | 'deliveries';
 
 const eventBus = new EventTarget();
 

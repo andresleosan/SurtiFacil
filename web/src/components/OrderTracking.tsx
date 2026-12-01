@@ -3,6 +3,7 @@ import { Icon } from './ui/Icon';
 import { trackCustomerOrder } from '../services/customerOrderService';
 import type { CustomerOrder, CustomerOrderStatus } from '../types/customerOrder';
 import { formatCentsCOP } from '../utils/currency';
+import { getDeliveryVehicleMeta } from '../utils/deliveryAccounting';
 
 export interface OrderTrackingProps {
   token?: string;
@@ -326,6 +327,29 @@ export default function OrderTracking({ token = '', onExit }: OrderTrackingProps
                     : '📒 Fiado'}
                 </span>
               </div>
+              {isDelivery && order.driver_name && (
+                <div className="mt-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950">
+                  <span className="font-bold">
+                    {getDeliveryVehicleMeta(order.driver_vehicle_type || 'moto').emoji} Repartidor asignado:{' '}
+                  </span>
+                  <span className="font-extrabold">{order.driver_name}</span>
+                  {order.driver_vehicle_type && (
+                    <span className="ml-1 text-[11px] text-sky-700">
+                      ({getDeliveryVehicleMeta(order.driver_vehicle_type).label})
+                    </span>
+                  )}
+                </div>
+              )}
+              {isDelivery && order.payment_method === 'cash' && (order.change_float_cents || 0) > 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 tabular-nums">
+                  💵 Lleva vueltas listas: <strong>{formatCentsCOP(order.change_float_cents || 0)}</strong>
+                  {(order.cash_tendered_cents || 0) > 0 && (
+                    <span className="ml-1 font-normal text-emerald-800">
+                      (para billete de {formatCentsCOP(order.cash_tendered_cents || 0)})
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

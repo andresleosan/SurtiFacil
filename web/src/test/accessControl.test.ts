@@ -22,6 +22,7 @@ describe('route authorization matrix', () => {
     ['margins', false, true, true],
     ['restock', false, true, true],
     ['whatsapp', false, true, true],
+    ['deliveries', true, true, true],
   ] as const)('%s matches cashier, manager, and admin policy', (page, cashier, manager, admin) => {
     expect(canAccessPage('cashier', page)).toBe(cashier);
     expect(canAccessPage('manager', page)).toBe(manager);

@@ -33,6 +33,15 @@ import {
   validateCreatePayableInput,
   validatePayablePaymentInput,
 } from '../../web/functions/_lib/supplierPayablesAccounting';
+import {
+  calculateChangeDueCents,
+  calculateDriverSettlement,
+  normalizeCents,
+  resolveOrderDeliveryStage,
+  summarizeDriverUnsettledOrders,
+  validateAssignDeliveryInput,
+  validateDeliveryDriverInput,
+} from '../../web/functions/_lib/deliveryAccounting';
 
 export function createFakeFirebaseJwt(uid: string, email: string): string {
   const toBase64Url = (obj: Record<string, unknown>) =>
@@ -350,6 +359,34 @@ export async function setupProductionE2EHarness(page: Page) {
       created_at: threeDaysAgoIso,
     },
   ];
+
+  const deliveryDrivers: Array<Record<string, any>> = [
+    {
+      id: 'drv-julian-moto',
+      negocio_id: 'surtifacil',
+      name: 'Julián Restrepo',
+      phone: '3007778899',
+      vehicle_type: 'moto',
+      plate_or_ref: 'KLM-45E',
+      notes: 'Domiciliario zona Centro',
+      active: 1,
+      created_at: threeDaysAgoIso,
+      updated_at: threeDaysAgoIso,
+    },
+    {
+      id: 'drv-stiven-bici',
+      negocio_id: 'surtifacil',
+      name: 'Stiven Arango',
+      phone: '3145556677',
+      vehicle_type: 'bicicleta',
+      plate_or_ref: 'Bici Azul #2',
+      notes: 'Entregas rápidas',
+      active: 1,
+      created_at: threeDaysAgoIso,
+      updated_at: threeDaysAgoIso,
+    },
+  ];
+  let deliverySettlements: Array<Record<string, any>> = [];
 
   let loyaltyConfig = { ...DEFAULT_LOYALTY_CONFIG };
   const loyaltyAccounts: Array<Record<string, any>> = [
@@ -1028,6 +1065,18 @@ export async function setupProductionE2EHarness(page: Page) {
         dbAcc.lifetime_points_redeemed += settlement.points_redeemed;
       }
 
+      const requestedCashTendered = normalizeCents(body.cash_tendered_cents);
+      const persistedCashTendered =
+        (body.delivery_type || 'pickup_counter') === 'delivery' &&
+        (body.payment_method || 'cash') === 'cash' &&
+        requestedCashTendered >= settlement.final_total_cents
+          ? requestedCashTendered
+          : 0;
+      const persistedChangeFloat =
+        persistedCashTendered > 0
+          ? calculateChangeDueCents(settlement.final_total_cents, persistedCashTendered)
+          : 0;
+
       const createdOrder = {
         id: `ord-${Date.now()}-${orderNum}`,
         negocio_id: 'surtifacil',
@@ -1038,7 +1087,18 @@ export async function setupProductionE2EHarness(page: Page) {
         customer_phone: hasValidPhone ? normalizedPhone : body.customer_phone || '',
         delivery_type: body.delivery_type || 'pickup_counter',
         delivery_address: body.delivery_address || '',
+        delivery_neighborhood: body.delivery_neighborhood || '',
         payment_method: body.payment_method || 'cash',
+        cash_tendered_cents: persistedCashTendered,
+        change_float_cents: persistedChangeFloat,
+        driver_id: null,
+        driver_name: null,
+        delivery_status: 'unassigned',
+        delivery_notes: null,
+        dispatched_at: null,
+        delivered_at: null,
+        delivery_settlement_id: null,
+        settled_at: null,
         items,
         subtotal_cents: subtotal,
         coupon_code: settlement.coupon_code,
@@ -1066,10 +1126,18 @@ export async function setupProductionE2EHarness(page: Page) {
     if (pathname.startsWith('/customer-orders/track/') && method === 'GET') {
       const token = decodeURIComponent(pathname.replace('/customer-orders/track/', ''));
       const found = customerOrders.find((o) => o.tracking_token === token) || customerOrders[0];
-      return jsonResponse(
-        found ? { order: found, store: storeSettings } : { error: 'No encontrado' },
-        found ? 200 : 404,
-      );
+      if (!found) {
+        return jsonResponse({ error: 'No encontrado' }, 404);
+      }
+      const drv = found.driver_id ? deliveryDrivers.find((d) => d.id === found.driver_id) : null;
+      return jsonResponse({
+        order: {
+          ...found,
+          driver_name: drv?.name || found.driver_name || null,
+          driver_vehicle_type: drv?.vehicle_type || null,
+        },
+        store: storeSettings,
+      });
     }
 
     if (pathname.startsWith('/customer-orders/') && pathname.endsWith('/status') && method === 'PUT') {
@@ -1663,6 +1731,16 @@ export async function setupProductionE2EHarness(page: Page) {
         (sum, p) => sum + (p.amount_cents || 0),
         0
       );
+      const shiftDeliveryCashList = deliverySettlements.filter(
+        (s) =>
+          s.payout_source === 'cash_drawer' &&
+          (s.driver_payout_cents || 0) > 0 &&
+          (s.settled_at || s.created_at) >= openedAt
+      );
+      const deliveryPayoutsCashCents = shiftDeliveryCashList.reduce(
+        (sum, s) => sum + (s.driver_payout_cents || 0),
+        0
+      );
       return {
         activeShift,
         initialCashCents,
@@ -1676,12 +1754,15 @@ export async function setupProductionE2EHarness(page: Page) {
         withdrawalsCashCount: shiftWithList.length,
         supplierPaymentsCashCents,
         supplierPaymentsCashCount: shiftSupplierCashList.length,
+        deliveryPayoutsCashCents,
+        deliveryPayoutsCashCount: shiftDeliveryCashList.length,
         expectedCashCents:
           initialCashCents +
           salesCashCents -
           expensesCashCents -
           withdrawalsCashCents -
-          supplierPaymentsCashCents,
+          supplierPaymentsCashCents -
+          deliveryPayoutsCashCents,
       };
     };
 
@@ -1705,6 +1786,8 @@ export async function setupProductionE2EHarness(page: Page) {
           withdrawals_cash_count: m.withdrawalsCashCount,
           supplier_payments_cash_cents: m.supplierPaymentsCashCents,
           supplier_payments_cash_count: m.supplierPaymentsCashCount,
+          delivery_payouts_cash_cents: m.deliveryPayoutsCashCents,
+          delivery_payouts_cash_count: m.deliveryPayoutsCashCount,
           expected_cash_cents: m.expectedCashCents,
           other_sales: [],
           active_shift: m.activeShift,
@@ -1926,6 +2009,8 @@ export async function setupProductionE2EHarness(page: Page) {
         withdrawals_cash_count: m.withdrawalsCashCount,
         supplier_payments_cash_cents: m.supplierPaymentsCashCents,
         supplier_payments_cash_count: m.supplierPaymentsCashCount,
+        delivery_payouts_cash_cents: m.deliveryPayoutsCashCents,
+        delivery_payouts_cash_count: m.deliveryPayoutsCashCount,
         expected_cash_cents: m.expectedCashCents,
         other_sales: [],
         active_shift: m.activeShift,
@@ -1990,6 +2075,7 @@ export async function setupProductionE2EHarness(page: Page) {
         expenses_cash_cents: m.expensesCashCents,
         withdrawals_cash_cents: m.withdrawalsCashCents,
         supplier_payments_cash_cents: m.supplierPaymentsCashCents,
+        delivery_payouts_cash_cents: m.deliveryPayoutsCashCents,
         shift_id: m.activeShift?.id || null,
         shift_number: m.activeShift?.shift_number ?? null,
         shift_label: m.activeShift?.shift_label || null,
@@ -2201,6 +2287,309 @@ export async function setupProductionE2EHarness(page: Page) {
         if (!target) return jsonResponse({ error: 'Factura por pagar no encontrada.' }, 404);
         return jsonResponse(enrichE2EPayable(target));
       }
+    }
+
+    // Repartidores, Domicilios y Liquidaciones
+    const enrichE2EDriver = (drv: Record<string, any>) => {
+      const drvOrders = customerOrders.filter(
+        (o) => o.delivery_type === 'delivery' && o.driver_id === drv.id && !o.delivery_settlement_id
+      );
+      const stats = summarizeDriverUnsettledOrders(drvOrders as any);
+      return {
+        ...drv,
+        in_route_count: stats.in_route_count,
+        unsettled_delivered_count: stats.delivered_count,
+        unsettled_failed_count: stats.failed_count,
+        unsettled_cash_due_cents: stats.expected_gross_cash_cents,
+        unsettled_float_cents: stats.change_float_given_cents,
+      };
+    };
+
+    if (pathname === '/delivery-drivers' && method === 'GET') {
+      return jsonResponse(deliveryDrivers.map(enrichE2EDriver));
+    }
+    if (pathname === '/delivery-drivers' && method === 'POST') {
+      if (actor.role === 'cashier') {
+        return jsonResponse({ error: 'Solo administradores y gerentes pueden registrar repartidores.' }, 403);
+      }
+      const v = validateDeliveryDriverInput(body);
+      if (!v.valid) return jsonResponse({ error: v.error }, 400);
+      const nowIso = new Date().toISOString();
+      const created = {
+        id: `drv-e2e-${Date.now()}-${deliveryDrivers.length + 1}`,
+        negocio_id: 'surtifacil',
+        name: v.name,
+        phone: v.phone,
+        vehicle_type: v.vehicle_type,
+        plate_or_ref: v.plate_or_ref,
+        notes: v.notes,
+        active: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      deliveryDrivers.unshift(created);
+      return jsonResponse(enrichE2EDriver(created), 201);
+    }
+    if (pathname.startsWith('/delivery-drivers/') && method === 'PUT') {
+      if (actor.role === 'cashier') {
+        return jsonResponse({ error: 'Solo administradores y gerentes pueden editar repartidores.' }, 403);
+      }
+      const driverId = decodeURIComponent(pathname.replace('/delivery-drivers/', ''));
+      const drv = deliveryDrivers.find((d) => d.id === driverId);
+      if (!drv) return jsonResponse({ error: 'Repartidor no encontrado.' }, 404);
+      Object.assign(drv, {
+        ...body,
+        active: body.active === undefined ? drv.active : body.active ? 1 : 0,
+        updated_at: new Date().toISOString(),
+      });
+      return jsonResponse(enrichE2EDriver(drv));
+    }
+
+    if (pathname === '/deliveries' && method === 'GET') {
+      const orders = customerOrders
+        .filter((o) => o.delivery_type === 'delivery')
+        .map((o) => ({
+          ...o,
+          delivery_status: resolveOrderDeliveryStage(o as any),
+          cash_tendered_cents: normalizeCents(o.cash_tendered_cents),
+          change_float_cents: normalizeCents(o.change_float_cents),
+          delivery_fee_cents: normalizeCents(o.delivery_fee_cents),
+        }));
+
+      let unassigned_count = 0;
+      let out_for_delivery_count = 0;
+      let delivered_unsettled_count = 0;
+      let failed_unsettled_count = 0;
+      let settled_count = 0;
+      let cash_in_street_cents = 0;
+      let float_in_street_cents = 0;
+      let total_unsettled_cash_cents = 0;
+
+      for (const o of orders) {
+        if (o.delivery_settlement_id) {
+          settled_count += 1;
+          continue;
+        }
+        if (o.delivery_status === 'unassigned' && o.status !== 'cancelled') unassigned_count += 1;
+        else if (o.delivery_status === 'out_for_delivery') {
+          out_for_delivery_count += 1;
+          if (o.payment_method === 'cash') {
+            cash_in_street_cents += normalizeCents(o.total_cents) + normalizeCents(o.change_float_cents);
+            float_in_street_cents += normalizeCents(o.change_float_cents);
+          }
+        } else if (o.delivery_status === 'delivered') {
+          delivered_unsettled_count += 1;
+          if (o.payment_method === 'cash') {
+            total_unsettled_cash_cents += normalizeCents(o.total_cents) + normalizeCents(o.change_float_cents);
+          }
+        } else if (o.delivery_status === 'failed') {
+          failed_unsettled_count += 1;
+          total_unsettled_cash_cents += normalizeCents(o.change_float_cents);
+        }
+      }
+
+      return jsonResponse({
+        orders,
+        drivers: deliveryDrivers.map(enrichE2EDriver),
+        settlements: deliverySettlements,
+        summary: {
+          unassigned_count,
+          out_for_delivery_count,
+          delivered_unsettled_count,
+          failed_unsettled_count,
+          settled_count,
+          cash_in_street_cents,
+          float_in_street_cents,
+          total_unsettled_cash_cents,
+          drivers_active_count: deliveryDrivers.filter((d) => d.active === 1).length,
+        },
+      });
+    }
+
+    if (pathname.startsWith('/deliveries/') && pathname.endsWith('/assign') && method === 'POST') {
+      const orderId = decodeURIComponent(pathname.replace(/^\/deliveries\//, '').replace(/\/assign$/, ''));
+      const order = customerOrders.find((o) => o.id === orderId);
+      if (!order) return jsonResponse({ error: 'Pedido no encontrado.' }, 404);
+      const v = validateAssignDeliveryInput({
+        driver_id: body.driver_id,
+        payment_method: order.payment_method,
+        total_cents: order.total_cents,
+        cash_tendered_cents: body.cash_tendered_cents ?? order.cash_tendered_cents,
+        change_float_cents: body.change_float_cents,
+        delivery_notes: body.delivery_notes ?? order.delivery_notes,
+      });
+      if (!v.valid) return jsonResponse({ error: v.error }, 400);
+      const drv = deliveryDrivers.find((d) => d.id === v.driver_id);
+      if (!drv) return jsonResponse({ error: 'Repartidor no encontrado.' }, 404);
+      const nowIso = new Date().toISOString();
+      order.driver_id = drv.id;
+      order.driver_name = drv.name;
+      order.cash_tendered_cents = v.cash_tendered_cents;
+      order.change_float_cents = v.change_float_cents;
+      order.delivery_status = 'out_for_delivery';
+      order.delivery_notes = v.delivery_notes;
+      order.dispatched_at = order.dispatched_at || nowIso;
+      if (order.status === 'pending' || order.status === 'preparing') {
+        order.status = 'ready_or_on_way';
+      }
+      order.updated_at = nowIso;
+      return jsonResponse(order);
+    }
+
+    if (pathname.startsWith('/deliveries/') && pathname.endsWith('/status') && method === 'PUT') {
+      const orderId = decodeURIComponent(pathname.replace(/^\/deliveries\//, '').replace(/\/status$/, ''));
+      const order = customerOrders.find((o) => o.id === orderId);
+      if (!order) return jsonResponse({ error: 'Pedido no encontrado.' }, 404);
+      const nowIso = new Date().toISOString();
+      if (body.delivery_status === 'delivered') {
+        if (!order.sale_id) {
+          const saleId = `sale-dom-e2e-${Date.now()}`;
+          order.sale_id = saleId;
+          for (const it of order.items || []) {
+            const prod = products.find((p) => p.id === it.product_id);
+            if (prod) {
+              const qty = roundQuantity(Number(it.quantity || 0), true);
+              const before = prod.stock;
+              const after = roundQuantity(Math.max(0, before - qty), true);
+              prod.stock = after;
+              pushKardexEntry({
+                product: prod,
+                movement_type: 'sale',
+                quantity_delta: -qty,
+                stock_before: before,
+                stock_after: after,
+                unit_price_cents: it.unit_price_cents ?? prod.price_cents,
+                total_value_cents: it.subtotal_cents ?? computeLineSubtotalCents(prod.price_cents, qty),
+                reference_id: saleId,
+                notes: `Domicilio entregado ${order.order_code}`,
+                actor_uid: actor.id,
+                actor_name: actor.displayName,
+              });
+            }
+          }
+          sales.unshift({
+            id: saleId,
+            total_cents: order.total_cents,
+            payment_method: order.payment_method === 'credit' ? 'credit' : order.payment_method === 'transfer' ? 'other' : 'cash',
+            items: order.items,
+            created_at: nowIso,
+          });
+        }
+        order.delivery_status = 'delivered';
+        order.status = 'completed';
+        order.delivered_at = order.delivered_at || nowIso;
+        order.updated_at = nowIso;
+      } else if (body.delivery_status === 'failed') {
+        order.delivery_status = 'failed';
+        order.status = 'cancelled';
+        if (body.delivery_notes) order.delivery_notes = body.delivery_notes;
+        order.updated_at = nowIso;
+      } else if (body.delivery_status === 'unassigned') {
+        order.driver_id = null;
+        order.driver_name = null;
+        order.dispatched_at = null;
+        order.delivery_status = 'unassigned';
+        order.status = 'preparing';
+        order.updated_at = nowIso;
+      }
+      return jsonResponse(order);
+    }
+
+    if (pathname === '/delivery-settlements/preview' && method === 'GET') {
+      const driverId = urlObj.searchParams.get('driver_id') || '';
+      const drv = deliveryDrivers.find((d) => d.id === driverId);
+      if (!drv) return jsonResponse({ error: 'Repartidor no encontrado.' }, 404);
+      const drvOrders = customerOrders.filter(
+        (o) => o.delivery_type === 'delivery' && o.driver_id === driverId && !o.delivery_settlement_id
+      );
+      const summary = summarizeDriverUnsettledOrders(drvOrders as any);
+      return jsonResponse({
+        driver: drv,
+        summary,
+        orders: drvOrders.filter((o) => summary.liquidatable_order_ids.includes(o.id)),
+      });
+    }
+
+    if (pathname === '/delivery-settlements' && method === 'GET') {
+      return jsonResponse(deliverySettlements);
+    }
+
+    if (pathname === '/delivery-settlements' && method === 'POST') {
+      const drv = deliveryDrivers.find((d) => d.id === body.driver_id);
+      if (!drv) return jsonResponse({ error: 'Repartidor no encontrado.' }, 404);
+      const eligible = customerOrders.filter((o) => {
+        if (o.delivery_type !== 'delivery' || o.driver_id !== drv.id || o.delivery_settlement_id) return false;
+        const st = resolveOrderDeliveryStage(o as any);
+        return st === 'delivered' || st === 'failed';
+      });
+      const selected =
+        Array.isArray(body.order_ids) && body.order_ids.length > 0
+          ? eligible.filter((o) => body.order_ids.includes(o.id))
+          : eligible;
+      if (selected.length === 0) return jsonResponse({ error: 'Sin pedidos pendientes por liquidar.' }, 400);
+      const summary = summarizeDriverUnsettledOrders(selected as any);
+      const calc = calculateDriverSettlement({
+        cash_orders_total_cents: summary.cash_orders_total_cents,
+        change_float_given_cents: summary.change_float_given_cents,
+        driver_payout_cents: body.driver_payout_cents ?? 0,
+        payout_source: body.payout_source || 'none',
+        received_cash_cents: body.received_cash_cents ?? 0,
+      });
+      if (!calc.valid) return jsonResponse({ error: calc.error }, 400);
+      const nowIso = new Date().toISOString();
+      const settlementId = `dset-e2e-${Date.now()}`;
+      const orderIds = selected.map((o) => o.id);
+      const created = {
+        id: settlementId,
+        negocio_id: 'surtifacil',
+        settlement_number: deliverySettlements.length + 1,
+        driver_id: drv.id,
+        driver_name: drv.name,
+        orders_count: summary.orders_count,
+        delivered_count: summary.delivered_count,
+        failed_count: summary.failed_count,
+        order_ids_json: JSON.stringify(orderIds),
+        order_ids: orderIds,
+        total_orders_value_cents: summary.total_orders_value_cents,
+        cash_orders_total_cents: summary.cash_orders_total_cents,
+        transfer_orders_total_cents: summary.transfer_orders_total_cents,
+        credit_orders_total_cents: summary.credit_orders_total_cents,
+        delivery_fees_total_cents: summary.delivery_fees_total_cents,
+        change_float_given_cents: summary.change_float_given_cents,
+        expected_cash_return_cents: calc.expected_cash_return_cents,
+        driver_payout_cents: calc.driver_payout_cents,
+        payout_source: calc.payout_source,
+        expected_net_return_cents: calc.expected_net_return_cents,
+        received_cash_cents: calc.received_cash_cents,
+        difference_cents: calc.difference_cents,
+        status: calc.status,
+        notes: body.notes || null,
+        settled_by_uid: actor.id,
+        settled_by_name: actor.displayName,
+        settled_at: nowIso,
+        created_at: nowIso,
+      };
+      deliverySettlements.unshift(created);
+      for (const o of selected) {
+        o.delivery_settlement_id = settlementId;
+        o.settled_at = nowIso;
+      }
+      return jsonResponse(created, 201);
+    }
+
+    if (pathname.startsWith('/delivery-settlements/') && method === 'DELETE') {
+      if (actor.role === 'cashier') {
+        return jsonResponse({ error: 'Solo administradores y gerentes pueden anular liquidaciones.' }, 403);
+      }
+      const settlementId = decodeURIComponent(pathname.replace('/delivery-settlements/', ''));
+      deliverySettlements = deliverySettlements.filter((s) => s.id !== settlementId);
+      for (const o of customerOrders) {
+        if (o.delivery_settlement_id === settlementId) {
+          o.delivery_settlement_id = null;
+          o.settled_at = null;
+        }
+      }
+      return jsonResponse({ success: true, deletedSettlementId: settlementId });
     }
 
     // Copiloto Gerencial Sarin IA

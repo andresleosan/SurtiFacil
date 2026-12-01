@@ -284,6 +284,17 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       loyalty_discount_cents INTEGER NOT NULL DEFAULT 0,
       loyalty_points_earned INTEGER NOT NULL DEFAULT 0,
       loyalty_settled INTEGER NOT NULL DEFAULT 0,
+      delivery_fee_cents INTEGER NOT NULL DEFAULT 0,
+      cash_tendered_cents INTEGER NOT NULL DEFAULT 0,
+      change_float_cents INTEGER NOT NULL DEFAULT 0,
+      driver_id TEXT,
+      driver_name TEXT,
+      delivery_status TEXT NOT NULL DEFAULT 'unassigned',
+      delivery_notes TEXT,
+      dispatched_at TEXT,
+      delivered_at TEXT,
+      delivery_settlement_id TEXT,
+      settled_at TEXT,
       total_cents INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'pending',
       tracking_token TEXT UNIQUE,
@@ -291,6 +302,11 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
     )`
+  );
+
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_customer_orders_delivery ON customer_orders(negocio_id, delivery_type, delivery_status)'
   );
 
   await safeRun(
@@ -320,6 +336,7 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       opened_by_name TEXT,
       withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0,
       supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0,
+      delivery_payouts_cash_cents INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now'))
     )`
   );
@@ -599,6 +616,69 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
     'CREATE INDEX IF NOT EXISTS idx_supplier_payable_payments_date ON supplier_payable_payments(negocio_id, payment_method, created_at DESC)'
   );
 
+  await safeRun(
+    db,
+    `CREATE TABLE IF NOT EXISTS delivery_drivers (
+      id TEXT PRIMARY KEY,
+      negocio_id TEXT NOT NULL DEFAULT 'surtifacil',
+      name TEXT NOT NULL,
+      phone TEXT,
+      vehicle_type TEXT NOT NULL DEFAULT 'moto',
+      plate_or_ref TEXT,
+      notes TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    )`
+  );
+
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_delivery_drivers_negocio ON delivery_drivers(negocio_id, active)'
+  );
+
+  await safeRun(
+    db,
+    `CREATE TABLE IF NOT EXISTS delivery_settlements (
+      id TEXT PRIMARY KEY,
+      negocio_id TEXT NOT NULL DEFAULT 'surtifacil',
+      settlement_number INTEGER NOT NULL,
+      driver_id TEXT NOT NULL,
+      driver_name TEXT NOT NULL,
+      orders_count INTEGER NOT NULL DEFAULT 0,
+      delivered_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      order_ids_json TEXT NOT NULL DEFAULT '[]',
+      total_orders_value_cents INTEGER NOT NULL DEFAULT 0,
+      cash_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+      transfer_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+      credit_orders_total_cents INTEGER NOT NULL DEFAULT 0,
+      delivery_fees_total_cents INTEGER NOT NULL DEFAULT 0,
+      change_float_given_cents INTEGER NOT NULL DEFAULT 0,
+      expected_cash_return_cents INTEGER NOT NULL DEFAULT 0,
+      driver_payout_cents INTEGER NOT NULL DEFAULT 0,
+      payout_source TEXT NOT NULL DEFAULT 'none',
+      expected_net_return_cents INTEGER NOT NULL DEFAULT 0,
+      received_cash_cents INTEGER NOT NULL DEFAULT 0,
+      difference_cents INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'balanced',
+      notes TEXT,
+      settled_by_uid TEXT NOT NULL DEFAULT 'system',
+      settled_by_name TEXT,
+      settled_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT DEFAULT (datetime('now'))
+    )`
+  );
+
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_delivery_settlements_negocio_date ON delivery_settlements(negocio_id, settled_at DESC)'
+  );
+  await safeRun(
+    db,
+    'CREATE INDEX IF NOT EXISTS idx_delivery_settlements_driver ON delivery_settlements(negocio_id, driver_id)'
+  );
+
   // 2. Migrar columnas faltantes en tablas preexistentes de Fase 1
   const alterColumns = [
     // users
@@ -681,6 +761,17 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
     'ALTER TABLE customer_orders ADD COLUMN loyalty_discount_cents INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE customer_orders ADD COLUMN loyalty_points_earned INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE customer_orders ADD COLUMN loyalty_settled INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_fee_cents INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN cash_tendered_cents INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN change_float_cents INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN driver_id TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN driver_name TEXT',
+    "ALTER TABLE customer_orders ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'unassigned'",
+    'ALTER TABLE customer_orders ADD COLUMN delivery_notes TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN dispatched_at TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN delivered_at TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_settlement_id TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN settled_at TEXT',
     // sale_items
     'ALTER TABLE sale_items ADD COLUMN unit_cost_cents INTEGER DEFAULT 0',
     'ALTER TABLE sale_items ADD COLUMN cost_subtotal_cents INTEGER DEFAULT 0',
@@ -701,6 +792,7 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
     'ALTER TABLE cash_closings ADD COLUMN opened_by_name TEXT',
     'ALTER TABLE cash_closings ADD COLUMN withdrawals_cash_cents INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE cash_closings ADD COLUMN supplier_payments_cash_cents INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE cash_closings ADD COLUMN delivery_payouts_cash_cents INTEGER NOT NULL DEFAULT 0',
   ];
 
   for (const sql of alterColumns) {
@@ -1412,6 +1504,91 @@ export async function ensureDatabaseSchema(db: D1Database, force = false): Promi
       created_by_uid, created_by_name, created_at, updated_at
     ) VALUES (?, 'surtifacil', 'supp-mayorista', 'Central Mayorista Bloque 14', NULL, 'REM-MAY-1204', ?, ?, 32000000, 0, 32000000, 'pending', 'Bultos de arroz, fríjol y panela', 'system', 'Sistema SurtiFácil', datetime('now'), datetime('now'))`,
     [futureIsoDate(-1), futureIsoDate(14)]
+  );
+
+  // 11. Repartidores del barrio y domicilios de demostración para 'surtifacil'
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO delivery_drivers (
+      id, negocio_id, name, phone, vehicle_type, plate_or_ref, notes, active, created_at, updated_at
+    ) VALUES
+      ('drv-julian-moto', 'surtifacil', 'Julián Restrepo', '3007778899', 'moto', 'KLM-45E', 'Domiciliario de confianza zona Centro y Laureles', 1, datetime('now'), datetime('now')),
+      ('drv-stiven-bici', 'surtifacil', 'Stiven Arango', '3145556677', 'bicicleta', 'Bici Azul #2', 'Entregas rápidas a la redonda', 1, datetime('now'), datetime('now')),
+      ('drv-camilo-pie', 'surtifacil', 'Camilo Ospina', '3102223344', 'pie', 'Edificios vecinos', 'Mensajero cuadra del parque', 1, datetime('now'), datetime('now'))`
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO customer_orders (
+      id, negocio_id, order_code, source, customer_name, customer_phone,
+      delivery_type, delivery_address, delivery_neighborhood, payment_method,
+      items_json, subtotal_cents, delivery_fee_cents, cash_tendered_cents, change_float_cents,
+      driver_id, driver_name, delivery_status, delivery_notes,
+      total_cents, status, tracking_token, created_at, updated_at
+    ) VALUES (
+      'ord-seed-dom-01', 'surtifacil', '#W-90', 'web', 'Doña Gloria Hernández', '3001112233',
+      'delivery', 'Calle 52 # 48-15 Apto 402', 'La Candelaria / Centro', 'cash',
+      ?, 2100000, 350000, 5000000, 2550000,
+      NULL, NULL, 'unassigned', 'Timbrar en portería blanca',
+      2450000, 'preparing', 'tk_seed_dom_90', datetime('now'), datetime('now')
+    )`,
+    [
+      JSON.stringify([
+        {
+          product_id: 'prod-leche-alqueria-1l',
+          product_name: 'Leche Entera Alquería 1L',
+          quantity: 2,
+          unit_price_cents: 450000,
+          subtotal_cents: 900000,
+          unit: 'litro',
+        },
+        {
+          product_id: 'prod-arroz-diana-1lb',
+          product_name: 'Arroz Diana 500g',
+          quantity: 3,
+          unit_price_cents: 400000,
+          subtotal_cents: 1200000,
+          unit: 'libra',
+        },
+      ]),
+    ]
+  );
+
+  await safeRun(
+    db,
+    `INSERT OR IGNORE INTO customer_orders (
+      id, negocio_id, order_code, source, customer_name, customer_phone,
+      delivery_type, delivery_address, delivery_neighborhood, payment_method,
+      items_json, subtotal_cents, delivery_fee_cents, cash_tendered_cents, change_float_cents,
+      driver_id, driver_name, delivery_status, delivery_notes, dispatched_at,
+      total_cents, status, tracking_token, created_at, updated_at
+    ) VALUES (
+      'ord-seed-dom-02', 'surtifacil', '#WA-91', 'whatsapp', 'Carlos Montoya', '3124567890',
+      'delivery', 'Carrera 49 # 51-30 Local 2', 'La Candelaria / Centro', 'transfer',
+      ?, 1500000, 350000, 0, 0,
+      'drv-stiven-bici', 'Stiven Arango', 'out_for_delivery', 'Ya envió comprobante Nequi', datetime('now'),
+      1850000, 'ready_or_on_way', 'tk_seed_dom_91', datetime('now'), datetime('now')
+    )`,
+    [
+      JSON.stringify([
+        {
+          product_id: 'prod-quesito-antioqueno-400g',
+          product_name: 'Quesito Antioqueño Colanta 400g',
+          quantity: 1,
+          unit_price_cents: 980000,
+          subtotal_cents: 980000,
+          unit: 'unidad',
+        },
+        {
+          product_id: 'prod-arepas-antioquenas-x10',
+          product_name: 'Arepas Antioqueñas de Maíz x10',
+          quantity: 1,
+          unit_price_cents: 520000,
+          subtotal_cents: 520000,
+          unit: 'paquete',
+        },
+      ]),
+    ]
   );
 
   schemaMigrated = true;

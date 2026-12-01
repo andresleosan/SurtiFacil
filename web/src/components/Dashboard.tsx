@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getSalesSince, getSalesTotals } from '../services/saleService';
 import { getSupplierPayablesSummary } from '../services/supplierPayablesService';
+import { getDeliveryBoard } from '../services/deliveryService';
 import { useHasRole } from '../auth/CurrentUserContext';
 import { SupplierPayablesSummary } from '../types/supplierPayables';
+import type { DeliveryBoardSummary } from '../types/delivery';
 import { formatCentsCOP } from '../utils/currency';
 import StockAlerts from './StockAlerts';
 import SubscriptionBanner from './SubscriptionBanner';
@@ -44,6 +46,7 @@ const Dashboard = () => {
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [pettyCashModalOpen, setPettyCashModalOpen] = useState(false);
   const [payableSummary, setPayableSummary] = useState<SupplierPayablesSummary | null>(null);
+  const [deliverySummary, setDeliverySummary] = useState<DeliveryBoardSummary | null>(null);
 
   const loadDashboardData = useCallback(async () => {
     try {
@@ -87,6 +90,9 @@ const Dashboard = () => {
           .then(setPayableSummary)
           .catch(() => setPayableSummary(null));
       }
+      void getDeliveryBoard()
+        .then((board) => setDeliverySummary(board.summary))
+        .catch(() => setDeliverySummary(null));
     } catch {
       console.error('Error loading dashboard.');
       setError('No se pudieron cargar los datos del panel.');
@@ -247,6 +253,37 @@ const Dashboard = () => {
                 className="btn-secondary min-h-[44px] shrink-0 border-amber-300 bg-white px-3 text-xs font-bold text-amber-950 hover:bg-amber-100"
               >
                 Gestionar Cuentas por Pagar →
+              </button>
+            </div>
+          </div>
+        )}
+
+      {deliverySummary &&
+        (deliverySummary.unassigned_count > 0 || deliverySummary.out_for_delivery_count > 0) && (
+          <div className="card border-sky-300 bg-sky-50/70 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-bold text-sky-950">
+                  🛵 Domicilios Activos del Barrio
+                </h3>
+                <p className="text-xs text-sky-900 tabular-nums">
+                  {deliverySummary.unassigned_count > 0
+                    ? `🟡 ${deliverySummary.unassigned_count} por despachar`
+                    : ''}
+                  {deliverySummary.unassigned_count > 0 && deliverySummary.out_for_delivery_count > 0
+                    ? ' · '
+                    : ''}
+                  {deliverySummary.out_for_delivery_count > 0
+                    ? `🏍️ ${deliverySummary.out_for_delivery_count} en camino (${formatCentsCOP(deliverySummary.cash_in_street_cents)} en calle)`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('navigate', { detail: 'deliveries' }))}
+                className="btn-secondary min-h-[44px] shrink-0 border-sky-300 bg-white px-3 text-xs font-bold text-sky-950 hover:bg-sky-100"
+              >
+                Gestionar Domicilios →
               </button>
             </div>
           </div>

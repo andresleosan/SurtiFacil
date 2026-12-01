@@ -358,6 +358,9 @@ export function generateCashClosingReceiptText(
   if ((closing.supplier_payments_cash_cents || 0) > 0) {
     lines.push(formatTwoColumns('Abonos Proveedores (-):', `-${formatCentsCOP(closing.supplier_payments_cash_cents || 0)}`, colWidth));
   }
+  if ((closing.delivery_payouts_cash_cents || 0) > 0) {
+    lines.push(formatTwoColumns('Pagos Domiciliarios (-):', `-${formatCentsCOP(closing.delivery_payouts_cash_cents || 0)}`, colWidth));
+  }
   lines.push(divider);
   lines.push(formatTwoColumns('TOTAL ESPERADO:', formatCentsCOP(closing.expected_cash_cents), colWidth));
   lines.push(formatTwoColumns('TOTAL FÍSICO CONTADO:', formatCentsCOP(closing.counted_cash_cents), colWidth));
@@ -443,6 +446,9 @@ export function generateCashClosingWhatsAppText(closing: CashClosing, store: Par
   }
   if ((closing.supplier_payments_cash_cents || 0) > 0) {
     text += `▪ Abonos Proveedores (-): -${formatCentsCOP(closing.supplier_payments_cash_cents || 0)}\n`;
+  }
+  if ((closing.delivery_payouts_cash_cents || 0) > 0) {
+    text += `▪ Pagos Domiciliarios (-): -${formatCentsCOP(closing.delivery_payouts_cash_cents || 0)}\n`;
   }
   text += `───────────────────────\n`;
   text += `💰 *Efectivo Esperado:* *${formatCentsCOP(closing.expected_cash_cents)}*\n`;

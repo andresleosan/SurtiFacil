@@ -44,6 +44,18 @@ export interface CustomerOrder {
   loyalty_discount_cents?: number;
   loyalty_points_earned?: number;
   loyalty_settled?: number;
+  delivery_fee_cents?: number;
+  cash_tendered_cents?: number;
+  change_float_cents?: number;
+  driver_id?: string | null;
+  driver_name?: string | null;
+  driver_vehicle_type?: string | null;
+  delivery_status?: 'unassigned' | 'out_for_delivery' | 'delivered' | 'failed';
+  delivery_notes?: string | null;
+  dispatched_at?: string | null;
+  delivered_at?: string | null;
+  delivery_settlement_id?: string | null;
+  settled_at?: string | null;
   total_cents: number;
   status: CustomerOrderStatus;
   tracking_token?: string | null;
@@ -61,6 +73,7 @@ export interface CreateCustomerOrderInput {
   delivery_address?: string;
   delivery_neighborhood?: string;
   payment_method: CustomerOrderPaymentMethod;
+  cash_tendered_cents?: number;
   coupon_code?: string;
   loyalty_points_redeemed?: number;
   items: Array<{

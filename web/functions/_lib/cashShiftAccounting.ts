@@ -74,6 +74,7 @@ export function calculateExpectedDrawerCashCents(params: {
   expenses_cash_cents?: number;
   withdrawals_cash_cents?: number;
   supplier_payments_cash_cents?: number;
+  delivery_payouts_cash_cents?: number;
 }): number {
   const initial = Math.max(0, Math.round(Number(params.initial_cash_cents) || 0));
   const sales = Math.max(0, Math.round(Number(params.sales_cash_cents) || 0));
@@ -81,7 +82,16 @@ export function calculateExpectedDrawerCashCents(params: {
   const expenses = Math.max(0, Math.round(Number(params.expenses_cash_cents) || 0));
   const withdrawals = Math.max(0, Math.round(Number(params.withdrawals_cash_cents) || 0));
   const supplierPayments = Math.max(0, Math.round(Number(params.supplier_payments_cash_cents) || 0));
-  return initial + sales + creditPayments - expenses - withdrawals - supplierPayments;
+  const deliveryPayouts = Math.max(0, Math.round(Number(params.delivery_payouts_cash_cents) || 0));
+  return (
+    initial +
+    sales +
+    creditPayments -
+    expenses -
+    withdrawals -
+    supplierPayments -
+    deliveryPayouts
+  );
 }
 
 export function calculateClosingStatus(

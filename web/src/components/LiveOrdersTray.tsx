@@ -221,6 +221,16 @@ export function LiveOrdersTray({ onLoadOrderToCart, onSaleCreated }: LiveOrdersT
                       📍 {order.delivery_address}
                     </span>
                   )}
+                  {order.delivery_type === 'delivery' && order.driver_name && (
+                    <span className="rounded bg-sky-100 px-2 py-0.5 font-semibold text-sky-900">
+                      🏍️ {order.driver_name}
+                    </span>
+                  )}
+                  {order.delivery_type === 'delivery' && (order.change_float_cents || 0) > 0 && (
+                    <span className="rounded bg-emerald-100 px-2 py-0.5 font-bold text-emerald-900 tabular-nums">
+                      🪙 Vueltas: {formatCentsCOP(order.change_float_cents || 0)}
+                    </span>
+                  )}
                   {order.coupon_code && (
                     <span className="rounded bg-blue-100 px-2 py-0.5 font-bold text-blue-900">
                       🎟️ {order.coupon_code} (-{formatCentsCOP(order.coupon_discount_cents || 0)})
@@ -262,7 +272,7 @@ export function LiveOrdersTray({ onLoadOrderToCart, onSaleCreated }: LiveOrdersT
                 </div>
 
                 {/* Botones de acción */}
-                <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
                   <button
                     type="button"
                     disabled={isLoading}
@@ -272,6 +282,19 @@ export function LiveOrdersTray({ onLoadOrderToCart, onSaleCreated }: LiveOrdersT
                     <Icon name="check" size={18} />
                     <span>Facturar y Despachar</span>
                   </button>
+
+                  {order.delivery_type === 'delivery' && (
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent('navigate', { detail: 'deliveries' }))
+                      }
+                      className="min-h-[44px] rounded-xl border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-900 hover:bg-sky-100 transition"
+                    >
+                      🛵 Despachar Domicilio
+                    </button>
+                  )}
 
                   {onLoadOrderToCart && (
                     <button

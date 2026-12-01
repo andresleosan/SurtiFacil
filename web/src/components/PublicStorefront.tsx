@@ -33,6 +33,11 @@ import {
   normalizeLoyaltyPhone,
   settleOrderLoyaltyAndCoupon,
 } from '../utils/loyaltyEngine';
+import {
+  calculateChangeDueCents,
+  parseCashTenderedInputToCents,
+  QUICK_TENDERED_BILLS_COP,
+} from '../utils/deliveryAccounting';
 
 export interface PublicStorefrontProps {
   slug?: string;
@@ -480,6 +485,9 @@ export default function PublicStorefront({ slug = 'surtifacil', onExit }: Public
           ? `${deliveryAddress.trim()}${deliveryNotes ? ` (${deliveryNotes.trim()})` : ''}`
           : 'Retiro en mostrador / tienda';
 
+      const parsedCashTenderedCents =
+        paymentMethod === 'cash' ? parseCashTenderedInputToCents(cashTendered) : 0;
+
       const result = await createCustomerOrder({
         slug,
         customer_name: customerName.trim(),
@@ -488,6 +496,7 @@ export default function PublicStorefront({ slug = 'surtifacil', onExit }: Public
         delivery_address: fullAddress,
         delivery_neighborhood: deliveryNeighborhood.trim() || store?.barrio,
         payment_method: paymentMethod,
+        cash_tendered_cents: parsedCashTenderedCents > 0 ? parsedCashTenderedCents : undefined,
         coupon_code: orderSettlement.coupon_code || undefined,
         loyalty_points_redeemed: orderSettlement.points_redeemed > 0 ? orderSettlement.points_redeemed : undefined,
         items: cart.map((item) => ({
@@ -1288,21 +1297,57 @@ export default function PublicStorefront({ slug = 'surtifacil', onExit }: Public
                     </button>
                   </div>
 
-                  {paymentMethod === 'cash' && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                      <label htmlFor="cash-tendered" className="block text-[11px] font-medium text-gray-600 mb-1">
-                        ¿Con cuánto billete pagas? (Para llevarte las vueltas listas)
-                      </label>
-                      <input
-                        id="cash-tendered"
-                        type="text"
-                        value={cashTendered}
-                        onChange={(e) => setCashTendered(e.target.value)}
-                        placeholder="ej. 20.000 o 50.000"
-                        className="input text-xs py-1.5"
-                      />
-                    </div>
-                  )}
+                  {paymentMethod === 'cash' && (() => {
+                    const tenderedCents = parseCashTenderedInputToCents(cashTendered);
+                    const estimatedChangeCents =
+                      tenderedCents >= totalCents
+                        ? calculateChangeDueCents(totalCents, tenderedCents)
+                        : 0;
+                    return (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+                        <label htmlFor="cash-tendered" className="block text-[11px] font-medium text-gray-600">
+                          ¿Con cuánto billete pagas? (Para llevarte las vueltas listas)
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setCashTendered(String(Math.round(totalCents / 100)))}
+                            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-700 hover:border-sf-primary"
+                          >
+                            ⚡ Exacto
+                          </button>
+                          {QUICK_TENDERED_BILLS_COP.map((bill) => (
+                            <button
+                              key={bill}
+                              type="button"
+                              onClick={() => setCashTendered(bill.toLocaleString('es-CO'))}
+                              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-700 hover:border-sf-primary tabular-nums"
+                            >
+                              $ {bill.toLocaleString('es-CO')}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          id="cash-tendered"
+                          type="text"
+                          value={cashTendered}
+                          onChange={(e) => setCashTendered(e.target.value)}
+                          placeholder="ej. 20.000 o 50.000"
+                          className="input text-base sm:text-xs py-1.5"
+                        />
+                        {tenderedCents > 0 && tenderedCents < totalCents && (
+                          <p className="text-[11px] font-semibold text-amber-700">
+                            El billete ingresado es menor al total ({formatCentsCOP(totalCents)}).
+                          </p>
+                        )}
+                        {tenderedCents >= totalCents && (
+                          <p className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                            🪙 El domiciliario llevará vueltas de: {formatCentsCOP(estimatedChangeCents)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {paymentMethod === 'transfer' && store.datos_pago_offline && (
                     <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs text-blue-900">

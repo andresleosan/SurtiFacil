@@ -1034,4 +1034,83 @@ test.describe('Suite E2E de Certificación de Producción — SurtiFácil SaaS',
     await page.goto('/#/payables');
     await expect(page.getByRole('heading', { name: 'Acceso restringido' })).toBeVisible();
   });
+
+  test('16. Gestión de Domicilios y Repartidores: pedido web con billete $50k, asignación, rastreo con vueltas, entrega, liquidación en arqueo y RBAC Cajero', async ({
+    page,
+  }) => {
+    await setupProductionE2EHarness(page);
+
+    // 1. Vecino realiza pedido a domicilio desde #/tienda/surtifacil pagando con billete de $ 50.000
+    await page.goto('/#/tienda/surtifacil');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('SurtiFácil Abastos Central');
+    await page.getByRole('button', { name: /AGREGAR/i }).first().click();
+
+    await page.getByRole('button', { name: /Abrir canasta y confirmar pedido/i }).click();
+    await page.getByLabel(/Tu Nombre y Apellido \*/i).fill('Don Hernán Domicilio');
+    await page.getByLabel(/Dirección de Entrega \*/i).fill('Carrera 76 # 32-10 Apto 101');
+    await page.getByRole('button', { name: '$ 50.000', exact: true }).click();
+    await expect(page.getByText(/El domiciliario llevará vueltas de: \$ 42\.300/i)).toBeVisible();
+
+    await page.getByRole('button', { name: /Confirmar Pedido Vecinal/i }).click();
+    await expect(page).toHaveURL(/#\/pedido\//);
+    const trackingUrl = page.url();
+
+    // 2. Admin inicia sesión, crea repartidor en #/deliveries y asigna el pedido con control de vueltas
+    await loginAsStaffAdmin(page);
+    await page.goto('/#/deliveries');
+    await expect(page.getByRole('heading', { name: 'Gestión de Domicilios', level: 2 })).toBeVisible();
+    await expect(page.getByText('Don Hernán Domicilio')).toBeVisible();
+
+    await page.getByRole('button', { name: /Nuevo Repartidor/i }).click();
+    const drvDialog = page.getByRole('dialog', { name: /Nuevo Repartidor del Barrio/i });
+    await drvDialog.getByLabel(/Nombre Completo \*/i).fill('Andrés Moto');
+    await drvDialog.getByLabel(/WhatsApp \/ Celular/i).fill('3051112233');
+    await drvDialog.getByLabel(/Placa o Referencia/i).fill('ABC-99G');
+    await drvDialog.getByRole('button', { name: /Registrar Repartidor/i }).click();
+    await expect(page.getByRole('status')).toContainText('Repartidor Andrés Moto agregado');
+
+    await page.getByRole('button', { name: /Asignar y Despachar/i }).first().click();
+    const assignDialog = page.getByRole('dialog', { name: /Asignar Domicilio/i });
+    await assignDialog.getByLabel(/Repartidor del Barrio \*/i).selectOption({ label: '🏍️ Andrés Moto (ABC-99G)' });
+    await expect(assignDialog.getByText('$ 42.300')).toBeVisible();
+    await assignDialog.getByRole('button', { name: /Confirmar Despacho/i }).click();
+    await expect(page.getByRole('status')).toContainText('despachado con Andrés Moto');
+
+    // 3. Verificar en el rastreo público #/pedido/:token el repartidor asignado y vueltas listas
+    await page.goto(trackingUrl);
+    await expect(page.getByText(/Repartidor asignado:/i)).toBeVisible();
+    await expect(page.getByText('Andrés Moto', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Lleva vueltas listas:/i)).toBeVisible();
+    await expect(page.getByText('$ 42.300').first()).toBeVisible();
+
+    // 4. Volver a #/deliveries, marcar entregado y liquidar repartidor pagando $ 3.500 de domicilio desde caja
+    await page.goto('/#/deliveries');
+    await page.getByRole('button', { name: /Marcar Entregado/i }).first().click();
+    await expect(page.getByRole('status')).toContainText('entregado y facturado');
+
+    await page.getByRole('button', { name: /Ir a Liquidar \(Andrés Moto\)/i }).click();
+    const settleDialog = page.getByRole('dialog', { name: /Liquidar Repartidor · Andrés Moto/i });
+    await expect(settleDialog).toBeVisible();
+    await settleDialog.getByRole('button', { name: /Usar valor domicilios \(\$ 3\.500\)/i }).click();
+    await expect(settleDialog.getByText(/Cuadrado \(\$ 0\)/i)).toBeVisible();
+    await settleDialog.getByRole('button', { name: /Confirmar Liquidación/i }).click();
+    await expect(page.getByRole('status')).toContainText('Liquidación #1 de Andrés Moto');
+
+    // 5. Verificar en Arqueo / Cierre COP que el pago domiciliario descuenta -$ 3.500
+    await page.goto('/#/dashboard');
+    await page.getByRole('button', { name: /Arqueo \/ Cierre COP/i }).first().click();
+    const closingDialog = page.getByRole('dialog', { name: /Arqueo y Cierre de Caja/i });
+    await expect(closingDialog).toBeVisible();
+    await expect(closingDialog.getByText(/Pagos Domiciliarios \(1\)/i)).toBeVisible();
+    await expect(closingDialog.getByText('-$ 3.500')).toBeVisible();
+    await closingDialog.getByRole('button', { name: 'Cancelar' }).click();
+
+    // 6. Cajero puede operar #/deliveries pero NO puede crear repartidores (RBAC)
+    await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    await page.getByRole('button', { name: /Entrar como Cajero/i }).click();
+    await expect(page).toHaveURL(/#\/create-sale/);
+    await page.goto('/#/deliveries');
+    await expect(page.getByRole('heading', { name: 'Gestión de Domicilios', level: 2 })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Nuevo Repartidor/i })).toHaveCount(0);
+  });
 });
