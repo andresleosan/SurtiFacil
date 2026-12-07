@@ -644,9 +644,24 @@ Para maximizar la eficiencia de tokens y la precisión de razonamiento en cada s
        - **Build de Producción (`npm run build:web`):** `tsc && vite build` completado sin errores en `7.18s` (`784` módulos, PWA precache `76 entries` / `2203.18 KiB`).
        - **Playwright E2E (`npm run test:e2e`):** `59` pruebas activas aprobadas y `0` fallidas en `3.1m` (incluyendo Escenario 17 en [`qa/e2e/saas-production.spec.ts`](../qa/e2e/saas-production.spec.ts) y [`qa/e2e/productionHarness.ts`](../qa/e2e/productionHarness.ts), más suites multi-dispositivo `chromium`, `mobile-chromium` y `tablet-chromium`; `7` omitidas condicionales de credenciales `QA_USER_EMAIL`).
 
-- [ ] **Tarea 37 — Suite E2E Multi-Dispositivo de Certificación Total de Fase 8 y Despliegue en Vivo:**
+- [x] **Tarea 37 — Suite E2E Multi-Dispositivo de Certificación Total de Fase 8 y Despliegue en Vivo:**
   - **Nivel Recomendado:** `Argon (High)`
+  - **Estado:** ✅ Completada y Desplegada
   - **Objetivo:** Certificar de extremo a extremo con Vitest y Playwright multi-dispositivo (`chromium`, `mobile-chromium` y `tablet-chromium`) todos los flujos de turnos/sangrías, cuentas por pagar a proveedores, gestión de domiciliarios e importación masiva de catálogo.
+  - **Evidencia Técnica de Implementación:**
+    1. **Correcciones Reales Detectadas en Auditoría de Fase 8:**
+       - [`web/src/components/CashShiftModal.tsx`](../web/src/components/CashShiftModal.tsx): Corregido fallback falsy (`??` en lugar de `||`) en `Efectivo en Cajón` para mostrar `$ 0` correctamente cuando el saldo esperado del turno llega a cero, e incorporada la visualización de `Abonos Proveedores (N)` y `Pagos Domiciliarios (N)` dentro de la tarjeta del turno abierto, respaldado por prueba unitaria de regresión en [`web/src/test/cashShift.test.tsx`](../web/src/test/cashShift.test.tsx).
+       - [`web/src/components/Deliveries.tsx`](../web/src/components/Deliveries.tsx): Estandarizado el botón `Ocultar` del banner de estado a objetivo táctil mínimo `>= 44×44 px` (`min-h-[44px] min-w-[44px] px-3`).
+       - [`qa/e2e/productionHarness.ts`](../qa/e2e/productionHarness.ts): Corregido `ReferenceError` en `POST /api/products/bulk-import` (`jsonResponse` en lugar de `errorResponse` para `403`/`400`) y agregados los candados `409` de turno cerrado en `DELETE /api/supplier-payables/:id/payments/:paymentId` (abonos en efectivo) y `DELETE /api/delivery-settlements/:id` (liquidaciones con pago desde caja).
+    2. **Suite E2E Multi-Dispositivo de Fase 8 ([`qa/e2e/phase8-certification.spec.ts`](../qa/e2e/phase8-certification.spec.ts) y [`qa/playwright.config.ts`](../qa/playwright.config.ts)):**
+       - **`P8-1`:** Turnos de caja (apertura por Cajero, bloqueo `409` de doble apertura), sangrías de seguridad (`403` para Cajero y habilitación para Admin), Arqueo COP con tirilla térmica, candado `409` tras cierre e independencia del P&G (`#/reports`).
+       - **`P8-2`:** Cuentas por pagar a proveedores (`#/payables`), abonos efectivo/transferencia, reversión en 2 toques, Cartera por Proveedor, alertas en `#/dashboard`, descuento en `CashShiftModal` y `CashClosingModal`, candado `409` tras cierre y bloqueo RBAC Cajero (`#/payables` y API `403`).
+       - **`P8-3`:** Domicilios desde `#/tienda/surtifacil` con billetes `$ 50.000` / `$ 20.000`, creación y asignación de repartidor, rastreo público `#/pedido/:token` con vueltas listas, cierre de entregas (`Entregado` + `No Entregado` en 2 toques conservando sencillo), liquidación en caja, descuento en `CashShiftModal`/`CashClosingModal`, candado `409` tras cierre y RBAC Cajero (`403`).
+       - **`P8-4`:** Asistente de Canasta Familiar Colombiana, importación masiva CSV/Excel con detección de errores y filtro en vista previa, trazabilidad automática en Kardex y bloqueo RBAC Cajero (`403` en `POST /api/products/bulk-import`).
+    3. **100% de Pruebas en Verde tras la Última Edición:**
+       - **Vitest (`npm test`):** `71` archivos de prueba y `537` tests aprobados al 100% en `30.61s`.
+       - **Build de Producción (`npm run build:web`):** `tsc && vite build` completado sin errores en `6.45s` (`784` módulos, PWA precache `76 entries` / `2204.42 KiB`).
+       - **Playwright E2E (`npm run test:e2e`):** `71` pruebas activas aprobadas y `0` fallidas en `3.1m` (`12/12` en `phase8-certification.spec.ts` en `chromium`, `mobile-chromium` Pixel 7 y `tablet-chromium` iPad landscape, más suites de Fases 6, 7 y acceso multi-rol; `7` omitidas condicionales de credenciales `QA_USER_EMAIL`).
 
 
 

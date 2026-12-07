@@ -559,7 +559,7 @@ const Deliveries = () => {
           <button
             type="button"
             onClick={() => setStatusMessage(null)}
-            className="text-xs font-bold text-emerald-700 hover:underline px-2 py-1"
+            className="min-h-[44px] min-w-[44px] px-3 text-xs font-bold text-emerald-700 hover:underline"
           >
             Ocultar
           </button>

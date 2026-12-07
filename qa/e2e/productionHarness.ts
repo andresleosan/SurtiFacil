@@ -854,11 +854,14 @@ export async function setupProductionE2EHarness(page: Page) {
     }
     if (pathname === '/products/bulk-import' && method === 'POST') {
       if (actor.role !== 'admin' && actor.role !== 'manager') {
-        return errorResponse('Solo administradores o gerentes pueden importar o actualizar el catálogo en lote.', 403);
+        return jsonResponse(
+          { error: 'Solo administradores o gerentes pueden importar o actualizar el catálogo en lote.' },
+          403
+        );
       }
       const payload = body as CatalogBulkImportPayload;
       if (!Array.isArray(payload?.items) || payload.items.length === 0 || payload.items.length > MAX_CATALOG_IMPORT_ROWS) {
-        return errorResponse('Lote de productos inválido.', 400);
+        return jsonResponse({ error: 'Lote de productos inválido.' }, 400);
       }
       const plan = validateAndPlanCatalogImport(payload.items, products as any[], {
         updateMode: payload.update_mode || 'upsert',
@@ -2358,6 +2361,18 @@ export async function setupProductionE2EHarness(page: Page) {
         if (!target || !payment) {
           return jsonResponse({ error: 'Registro no encontrado.' }, 404);
         }
+        if (payment.payment_method === 'cash') {
+          const paymentAt = payment.created_at || payment.paid_at;
+          const lockedByClosedShift = cashClosings.some(
+            (c) => String(c.closed_at || '') >= String(paymentAt || '')
+          );
+          if (lockedByClosedShift) {
+            return jsonResponse(
+              { error: 'No se puede anular un abono en efectivo de un turno ya cerrado.' },
+              409
+            );
+          }
+        }
         supplierPayablePayments = supplierPayablePayments.filter((p) => p.id !== paymentId);
         target.paid_cents = Math.max(0, target.paid_cents - payment.amount_cents);
         target.balance_cents = Math.max(0, target.total_cents - target.paid_cents);
@@ -2715,6 +2730,23 @@ export async function setupProductionE2EHarness(page: Page) {
         return jsonResponse({ error: 'Solo administradores y gerentes pueden anular liquidaciones.' }, 403);
       }
       const settlementId = decodeURIComponent(pathname.replace('/delivery-settlements/', ''));
+      const target = deliverySettlements.find((s) => s.id === settlementId);
+      if (
+        target &&
+        target.payout_source === 'cash_drawer' &&
+        Number(target.driver_payout_cents || 0) > 0
+      ) {
+        const settledAt = target.settled_at || target.created_at;
+        const lockedByClosedShift = cashClosings.some(
+          (c) => String(c.closed_at || '') >= String(settledAt || '')
+        );
+        if (lockedByClosedShift) {
+          return jsonResponse(
+            { error: 'No se puede revertir una liquidación con pago en efectivo de un turno ya cerrado.' },
+            409
+          );
+        }
+      }
       deliverySettlements = deliverySettlements.filter((s) => s.id !== settlementId);
       for (const o of customerOrders) {
         if (o.delivery_settlement_id === settlementId) {

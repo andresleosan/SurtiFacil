@@ -6,6 +6,7 @@ import CashShiftModal from '../components/CashShiftModal';
 import { User } from '../firebase/db';
 import { clearMockCashExpenses, recordCashExpense } from '../services/cashExpenseService';
 import { getCashShiftSummary, recordCashClosing } from '../services/cashClosingService';
+import * as cashShiftService from '../services/cashShiftService';
 import {
   clearMockCashShifts,
   getActiveCashShift,
@@ -44,6 +45,7 @@ const CASHIER_USER: User = {
 
 describe('Turnos de Caja, Base Inicial COP y Sangrías de Seguridad (Tarea 33)', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     clearMockCashShifts();
     clearMockCashExpenses();
   });
@@ -279,5 +281,69 @@ describe('Turnos de Caja, Base Inicial COP y Sangrías de Seguridad (Tarea 33)',
     expect(wa).toContain('Sangrías Seguridad (-): -$ 50.000');
 
     expect(() => exportClosingsToCSV([closingWithShift])).not.toThrow();
+  });
+
+  it('muestra $ 0 en Efectivo en Cajón cuando expected_cash_cents es 0 y renderiza abonos a proveedores y pagos domiciliarios', async () => {
+    const openedAt = '2026-12-01T08:00:00Z';
+    vi.spyOn(cashShiftService, 'getActiveCashShift').mockResolvedValue({
+      active_shift: {
+        id: 'shift-zero-test',
+        negocio_id: 'surtifacil',
+        shift_number: 7,
+        shift_label: 'manana',
+        status: 'open',
+        opened_at: openedAt,
+        opened_by_uid: 'admin-test-1',
+        opened_by_name: 'Don Carlos (Admin)',
+        opened_by_role: 'admin',
+        initial_cash_cents: 10000000, // $ 100.000
+      },
+      withdrawals: [],
+      withdrawals_total_cents: 0,
+      summary: {
+        opened_at: openedAt,
+        initial_cash_cents: 10000000,
+        sales_cash_cents: 0,
+        sales_cash_count: 0,
+        credit_payments_cash_cents: 0,
+        credit_payments_cash_count: 0,
+        expenses_cash_cents: 1650000, // $ 16.500
+        expenses_cash_count: 1,
+        withdrawals_cash_cents: 0,
+        withdrawals_cash_count: 0,
+        supplier_payments_cash_cents: 8000000, // $ 80.000
+        supplier_payments_cash_count: 1,
+        delivery_payouts_cash_cents: 350000, // $ 3.500
+        delivery_payouts_cash_count: 1,
+        expected_cash_cents: 0,
+        other_sales: [],
+        active_shift: null,
+      },
+    });
+    vi.spyOn(cashShiftService, 'getCashShifts').mockResolvedValue([]);
+
+    render(
+      <CurrentUserProvider value={ADMIN_USER}>
+        <CashShiftModal isOpen={true} onClose={vi.fn()} />
+      </CurrentUserProvider>
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: /Turnos de Caja y Sangrías de Seguridad/i,
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('🟢 Turno #7 Abierto')).toBeInTheDocument();
+    });
+
+    const drawerLabel = within(dialog).getByText('Efectivo en Cajón');
+    const drawerCard = drawerLabel.parentElement!;
+    expect(within(drawerCard).getByText('$ 0')).toBeInTheDocument();
+    expect(within(drawerCard).queryByText('$ 100.000')).not.toBeInTheDocument();
+
+    expect(within(dialog).getByText('Abonos Proveedores (1)')).toBeInTheDocument();
+    expect(within(dialog).getByText('-$ 80.000')).toBeInTheDocument();
+    expect(within(dialog).getByText('Pagos Domiciliarios (1)')).toBeInTheDocument();
+    expect(within(dialog).getByText('-$ 3.500')).toBeInTheDocument();
   });
 });
